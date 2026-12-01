@@ -81,9 +81,9 @@ defmodule NervesHubLink.UpdateManager.StreamingUpdaterTest do
       assert UpdateManager.apply_update(manager, context.update_info, [context.public_key]) ==
                :updating
 
-      assert_receive {:update_status, :received}, @timeout
+      assert_receive {:update_status, :received, _update_id}, @timeout
       assert_receive {:fwup, {:ok, 0, _message}}, @timeout
-      assert_receive {:update_status, :completed}, @timeout
+      assert_receive {:update_status, :completed, _update_id}, @timeout
 
       assert File.read!(context.devpath) =~ "Hello, world!"
 
@@ -128,7 +128,7 @@ defmodule NervesHubLink.UpdateManager.StreamingUpdaterTest do
                :updating
 
       assert_receive {:fwup, {:ok, 0, _message}}, @timeout
-      assert_receive {:update_status, :completed}, @timeout
+      assert_receive {:update_status, :completed, _update_id}, @timeout
     end
   end
 
@@ -143,7 +143,7 @@ defmodule NervesHubLink.UpdateManager.StreamingUpdaterTest do
                Fixtures.get_public_key(other_key)
              ]) == :updating
 
-      assert_receive {:update_status, {:failed, message}}, @timeout
+      assert_receive {:update_status, {:failed, message}, _update_id}, @timeout
       assert message =~ "FWUP error"
 
       assert UpdateManager.status(manager) == :idle
@@ -159,7 +159,7 @@ defmodule NervesHubLink.UpdateManager.StreamingUpdaterTest do
 
       assert UpdateManager.apply_update(manager, update_info, [context.public_key]) == :updating
 
-      assert_receive {:update_status, {:failed, message}}, @timeout
+      assert_receive {:update_status, {:failed, message}, _update_id}, @timeout
       assert message =~ "FWUP error"
 
       assert UpdateManager.status(manager) == :idle

@@ -12,6 +12,9 @@ defmodule NervesHubLink.Support.SocketStub do
   dropped, so anything that reports progress looks like it is working even when
   it isn't. Registering this stub instead forwards each status to the test
   process as `{:update_status, status}`.
+
+  `NervesHubLink.UpdateManager` names the update each of its reports is about,
+  and those arrive as `{:update_status, status, update_id}`.
   """
 
   use GenServer
@@ -29,6 +32,11 @@ defmodule NervesHubLink.Support.SocketStub do
   @impl GenServer
   def handle_cast({:send_update_status, status}, test_pid) do
     send(test_pid, {:update_status, status})
+    {:noreply, test_pid}
+  end
+
+  def handle_cast({:send_update_status, status, update_id}, test_pid) do
+    send(test_pid, {:update_status, status, update_id})
     {:noreply, test_pid}
   end
 

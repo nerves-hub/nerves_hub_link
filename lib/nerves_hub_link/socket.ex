@@ -74,6 +74,16 @@ defmodule NervesHubLink.Socket do
     GenServer.cast(server, {:send_update_status, status})
   end
 
+  # A report about a particular update, named by the `update_id` NervesHub sent
+  # with it, or nil when it sent none. `send_update_status/2` is for reports
+  # that don't say, which are about the update in progress.
+  @doc false
+  @spec send_update_status(GenServer.server(), NervesHubLink.update_status(), String.t() | nil) ::
+          :ok
+  def send_update_status(server, status, update_id) do
+    GenServer.cast(server, {:send_update_status, status, update_id})
+  end
+
   @spec check_connection(GenServer.server(), atom()) :: boolean()
   def check_connection(server \\ __MODULE__, type) do
     GenServer.call(server, {:check_connection, type})
@@ -252,15 +262,7 @@ defmodule NervesHubLink.Socket do
   def handle_connect(%{assigns: %{config: config}} = socket) do
     Logger.info("[NervesHubLink] connection to #{config.socket[:url].host} succeeded")
 
-    currently_downloading_uuid = UpdateManager.currently_downloading_uuid()
-
-    device_join_params =
-      socket.assigns.params
-      |> Map.put("currently_downloading_uuid", currently_downloading_uuid)
-      |> Map.put("meta", %{
-        "firmware_auto_revert_detected" => Client.firmware_auto_revert_detected?(),
-        "firmware_validated" => Client.firmware_validated?()
-      })
+    device_join_params = device_join_params(socket)
 
     socket =
       socket
@@ -450,41 +452,15 @@ defmodule NervesHubLink.Socket do
     {:noreply, disconnect(socket)}
   end
 
-  def handle_cast({:send_update_status, {stage, progress}}, socket)
-      when stage in [:downloading, :updating] do
-    _ = push(socket, @device_topic, "fwup_progress", %{stage: stage, value: progress})
+  # The downloader, the updater and the app don't say which update a report is
+  # about, so it's about the one the update manager is working on.
+  def handle_cast({:send_update_status, status}, socket) do
+    push_update_status(socket, status, current_update_id())
     {:noreply, socket}
   end
 
-  def handle_cast({:send_update_status, status}, socket) do
-    payload =
-      case status do
-        :received ->
-          %{status: :received}
-
-        {:started, downloader_network_interface} ->
-          %{status: :started, downloader_network_interface: downloader_network_interface}
-
-        :completed ->
-          # Make sure older versions of Hub get the final 100% message
-          _ = push(socket, @device_topic, "fwup_progress", %{stage: :updating, value: 100})
-          %{status: :completed}
-
-        {:ignored, reason} ->
-          %{status: :ignored, reason: reason}
-
-        {:reschedule, delay_for} ->
-          %{status: :rescheduled, delay_for: delay_for}
-
-        {:reschedule, delay_for, reason} ->
-          %{status: :rescheduled, delay_for: delay_for, reason: reason}
-
-        {:failed, reason} ->
-          %{status: :failed, reason: reason}
-      end
-
-    _ = push(socket, @device_topic, "status_update", payload)
-
+  def handle_cast({:send_update_status, status, update_id}, socket) do
+    push_update_status(socket, status, update_id)
     {:noreply, socket}
   end
 
@@ -869,11 +845,20 @@ defmodule NervesHubLink.Socket do
   end
 
   @impl Slipstream
-  def handle_topic_close(topic, reason, socket) when reason != :left do
-    if topic == @device_topic do
-      _ = Client.handle_error(reason)
-    end
+  def handle_topic_close(@device_topic, reason, socket) when reason != :left do
+    _ = Client.handle_error(reason)
 
+    # Slipstream would rejoin with the params from the last join, but an update
+    # may have started or ended since, and the join tells NervesHub which one to
+    # keep going.
+    device_join_params = device_join_params(socket)
+
+    socket
+    |> assign(params: device_join_params)
+    |> rejoin(@device_topic, device_join_params)
+  end
+
+  def handle_topic_close(topic, reason, socket) when reason != :left do
     rejoin(socket, topic)
   end
 
@@ -1197,6 +1182,80 @@ defmodule NervesHubLink.Socket do
 
       assign(socket, :firmware_validation_timer_pid, pid)
     end
+  end
+
+  defp device_join_params(socket) do
+    socket.assigns.params
+    |> Map.put("currently_downloading_uuid", UpdateManager.currently_downloading_uuid())
+    |> put_current_update_id(UpdateManager.current_update_id())
+    |> Map.put("meta", %{
+      "firmware_auto_revert_detected" => Client.firmware_auto_revert_detected?(),
+      "firmware_validated" => Client.firmware_validated?()
+    })
+  end
+
+  # Joining with the update's ID keeps that update going on NervesHub, which
+  # otherwise abandons any update in progress when a device joins without
+  # downloading, including one that installed and is waiting for its reboot.
+  # `currently_downloading_uuid` stays for servers that don't read this.
+  # Without an ID the key is left out, rather than kept from an earlier join.
+  defp put_current_update_id(params, nil), do: Map.delete(params, "current_update_id")
+
+  defp put_current_update_id(params, update_id),
+    do: Map.put(params, "current_update_id", update_id)
+
+  defp push_update_status(socket, {stage, progress}, update_id)
+       when stage in [:downloading, :updating] do
+    payload = with_update_id(%{stage: stage, value: progress}, update_id)
+    _ = push(socket, @device_topic, "fwup_progress", payload)
+    :ok
+  end
+
+  defp push_update_status(socket, status, update_id) do
+    payload =
+      case status do
+        :received ->
+          %{status: :received}
+
+        {:started, downloader_network_interface} ->
+          %{status: :started, downloader_network_interface: downloader_network_interface}
+
+        :completed ->
+          # Make sure older versions of Hub get the final 100% message
+          final_progress = with_update_id(%{stage: :updating, value: 100}, update_id)
+          _ = push(socket, @device_topic, "fwup_progress", final_progress)
+          %{status: :completed}
+
+        {:ignored, reason} ->
+          %{status: :ignored, reason: reason}
+
+        {:reschedule, delay_for} ->
+          %{status: :rescheduled, delay_for: delay_for}
+
+        {:reschedule, delay_for, reason} ->
+          %{status: :rescheduled, delay_for: delay_for, reason: reason}
+
+        {:failed, reason} ->
+          %{status: :failed, reason: reason}
+      end
+
+    _ = push(socket, @device_topic, "status_update", with_update_id(payload, update_id))
+    :ok
+  end
+
+  # NervesHub applies a report that names no update to whatever update is in
+  # progress, as it did before it sent IDs, so the key is left out rather than
+  # sent empty.
+  defp with_update_id(payload, nil), do: payload
+  defp with_update_id(payload, update_id), do: Map.put(payload, :update_id, update_id)
+
+  # Best effort: a report the update manager can't place is sent without an ID,
+  # as it would have been before, rather than taking the socket down while the
+  # manager restarts.
+  defp current_update_id() do
+    UpdateManager.current_update_id()
+  catch
+    :exit, _reason -> nil
   end
 
   # The console only needs to know which protocol versions it is talking to.

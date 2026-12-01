@@ -34,6 +34,7 @@ defmodule NervesHubLink.SocketMessagesTest do
 
   @firmware_url "http://localhost:4000/firmware.fw"
   @uuid "8a8b902c-d1a9-58aa-6111-04ab57c2f2a8"
+  @update_id "0b6a3c4e-6f4f-4a8e-9f3c-6d2b1a7e5c90"
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -246,6 +247,20 @@ defmodule NervesHubLink.SocketMessagesTest do
       assert update_info.size == nil
       assert update_info.checksum == nil
       assert update_info.partials_checksums == []
+      assert update_info.update_id == nil
+    end
+
+    test "an update message carries the update's ID", %{socket: socket} do
+      test_pid = self()
+
+      expect(UpdaterMock, :start_update, fn update_info, _fwup_config, _fwup_public_keys ->
+        send(test_pid, {:start_update, update_info})
+        {:ok, spawn(fn -> Process.sleep(:infinity) end)}
+      end)
+
+      push(socket, @device_topic, "update", Map.put(update_payload(), "update_id", @update_id))
+
+      assert_receive {:start_update, %UpdateInfo{update_id: @update_id}}
     end
 
     test "an update message carries the size and checksums of the firmware file",
@@ -509,6 +524,173 @@ defmodule NervesHubLink.SocketMessagesTest do
         status: :failed,
         reason: "FWUP error : bad signature"
       })
+    end
+
+    test "with no update in progress, a report names none", %{socket: socket} do
+      NervesHubLink.send_update_status(socket, {:downloading, 42})
+      NervesHubLink.send_update_status(socket, {:failed, "Unexpected error"})
+
+      assert_push(@device_topic, "fwup_progress", progress)
+      assert_push(@device_topic, "status_update", status)
+
+      refute Map.has_key?(progress, :update_id)
+      refute Map.has_key?(status, :update_id)
+    end
+
+    for {status, event, expected} <- [
+          {{:downloading, 42}, "fwup_progress", %{stage: :downloading, value: 42}},
+          {{:updating, 99}, "fwup_progress", %{stage: :updating, value: 99}},
+          {:received, "status_update", %{status: :received}},
+          {{:started, "eth0"}, "status_update",
+           %{status: :started, downloader_network_interface: "eth0"}},
+          {{:ignored, "on battery"}, "status_update", %{status: :ignored, reason: "on battery"}},
+          {{:reschedule, 15}, "status_update", %{status: :rescheduled, delay_for: 15}},
+          {{:reschedule, 15, "busy"}, "status_update",
+           %{status: :rescheduled, delay_for: 15, reason: "busy"}},
+          {{:failed, "FWUP error : bad signature"}, "status_update",
+           %{status: :failed, reason: "FWUP error : bad signature"}}
+        ] do
+      test "#{inspect(status)} names the update it's about", %{socket: socket} do
+        Socket.send_update_status(socket, unquote(Macro.escape(status)), @update_id)
+
+        assert_push(@device_topic, unquote(event), payload)
+        assert payload == Map.put(unquote(Macro.escape(expected)), :update_id, @update_id)
+      end
+    end
+
+    test "a completed update names it in both of its messages", %{socket: socket} do
+      Socket.send_update_status(socket, :completed, @update_id)
+
+      assert_push(@device_topic, "fwup_progress", %{
+        stage: :updating,
+        value: 100,
+        update_id: @update_id
+      })
+
+      assert_push(@device_topic, "status_update", %{status: :completed, update_id: @update_id})
+    end
+
+    test "a report about an update NervesHub sent no ID with names none", %{socket: socket} do
+      Socket.send_update_status(socket, {:ignored, ""}, nil)
+
+      assert_push(@device_topic, "status_update", payload)
+      assert payload == %{status: :ignored, reason: ""}
+    end
+  end
+
+  describe "reporting on an update NervesHub named" do
+    setup :join_device_topic
+
+    test "reports name the update from the moment it arrives", %{socket: socket} do
+      expect_update_started()
+
+      push(socket, @device_topic, "update", Map.put(update_payload(), "update_id", @update_id))
+
+      assert_push(@device_topic, "status_update", %{status: :received, update_id: @update_id})
+    end
+
+    test "reports that don't name an update are about the one in progress", %{socket: socket} do
+      take_named_update(socket)
+
+      # The downloader and the updater report without saying which update.
+      NervesHubLink.send_update_status(socket, {:started, "eth0"})
+      NervesHubLink.send_update_status(socket, {:downloading, 10})
+
+      assert_push(@device_topic, "status_update", %{status: :started, update_id: @update_id})
+
+      assert_push(@device_topic, "fwup_progress", %{
+        stage: :downloading,
+        value: 10,
+        update_id: @update_id
+      })
+    end
+
+    test "an update NervesHub sent no ID with is reported without one", %{socket: socket} do
+      expect_update_started()
+
+      push(socket, @device_topic, "update", update_payload())
+      assert_push(@device_topic, "status_update", received)
+
+      NervesHubLink.send_update_status(socket, {:downloading, 10})
+      assert_push(@device_topic, "fwup_progress", progress)
+
+      refute Map.has_key?(received, :update_id)
+      refute Map.has_key?(progress, :update_id)
+    end
+  end
+
+  describe "joining while working on an update" do
+    setup :join_device_topic
+
+    test "a join during a download names the update", %{socket: socket} do
+      take_named_update(socket)
+
+      params = reconnect_and_assert_join(socket)
+
+      assert params["current_update_id"] == @update_id
+      assert params["currently_downloading_uuid"] == @uuid
+    end
+
+    test "a join after the install, while the reboot waits, still names the update",
+         %{socket: socket} do
+      test_pid = self()
+
+      # A client that puts the reboot off, as one showing a prompt would.
+      stub(ClientMock, :reboot, fn ->
+        send(test_pid, :reboot_requested)
+        :ok
+      end)
+
+      updater_pid = take_named_update(socket)
+      send(Process.whereis(UpdateManager), {:EXIT, updater_pid, {:shutdown, :update_complete}})
+
+      assert_push(@device_topic, "fwup_progress", %{value: 100, update_id: @update_id})
+      assert_push(@device_topic, "status_update", %{status: :completed, update_id: @update_id})
+      assert_receive :reboot_requested
+
+      params = reconnect_and_assert_join(socket)
+
+      # NervesHub keeps the update going until the device joins on the new
+      # firmware, and would otherwise abandon it here.
+      assert params["current_update_id"] == @update_id
+      assert params["currently_downloading_uuid"] == nil
+    end
+
+    test "a join after the update fails names none", %{socket: socket} do
+      updater_pid = take_named_update(socket)
+      assert reconnect_and_assert_join(socket)["current_update_id"] == @update_id
+
+      send(
+        Process.whereis(UpdateManager),
+        {:EXIT, updater_pid, {:shutdown, {:download_error, :max_disconnects_reached}}}
+      )
+
+      assert_push(@device_topic, "status_update", %{status: :failed, update_id: @update_id})
+
+      params = reconnect_and_assert_join(socket)
+
+      refute Map.has_key?(params, "current_update_id")
+      assert params["currently_downloading_uuid"] == nil
+    end
+
+    test "a rejoin after the channel closes names the update taken since the last join",
+         %{socket: socket} do
+      take_named_update(socket)
+
+      # The setup's join named no update. Rejoining with its params would have
+      # NervesHub abandon this one.
+      send(
+        socket,
+        {:__slipstream_event__,
+         %Slipstream.Events.TopicJoinClosed{topic: @device_topic, reason: :closed}}
+      )
+
+      assert_receive {:handle_error, :closed}
+      assert_join(@device_topic, params, :ok, 3_000)
+      answer_network_interface_probe()
+
+      assert params["current_update_id"] == @update_id
+      assert params["currently_downloading_uuid"] == @uuid
     end
   end
 
@@ -777,6 +959,7 @@ defmodule NervesHubLink.SocketMessagesTest do
       assert params["nerves_fw_uuid"] == "8a8b902c-d1a9-58aa-6111-04ab57c2f2a8"
       assert params["serial_number"] == "test-device"
       assert params["currently_downloading_uuid"] == nil
+      refute Map.has_key?(params, "current_update_id")
       assert %{"firmware_validated" => true} = params["meta"]
     end
 
@@ -957,6 +1140,41 @@ defmodule NervesHubLink.SocketMessagesTest do
   defp join_console_topic(%{socket: _socket}) do
     assert_join(@console_topic, _params, :ok)
     :ok
+  end
+
+  # The updater is faked with a process that never reports, so the update stays
+  # in progress until the test ends it. Returns the fake updater's pid.
+  defp expect_update_started() do
+    test_pid = self()
+
+    expect(UpdaterMock, :start_update, fn _update_info, _fwup_config, _keys ->
+      updater_pid = spawn(fn -> Process.sleep(:infinity) end)
+      send(test_pid, {:updater_pid, updater_pid})
+      {:ok, updater_pid}
+    end)
+  end
+
+  defp take_named_update(socket) do
+    expect_update_started()
+
+    push(socket, @device_topic, "update", Map.put(update_payload(), "update_id", @update_id))
+    assert_push(@device_topic, "status_update", %{status: :received, update_id: @update_id})
+
+    assert_receive {:updater_pid, updater_pid}
+    updater_pid
+  end
+
+  # Drops the connection and lets the device connect again, returning the
+  # params it joins the device channel with.
+  defp reconnect_and_assert_join(socket) do
+    disconnect(socket, :closed)
+    assert_receive {:handle_error, :closed}
+
+    accept_connect(socket)
+    assert_join(@device_topic, params, :ok)
+    answer_network_interface_probe()
+
+    params
   end
 
   # Any console message starts IEx, whose banner and prompt are pushed up. A

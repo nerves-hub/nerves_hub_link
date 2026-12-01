@@ -159,6 +159,9 @@ defmodule NervesHubLink do
 
   @doc """
   Send an update status to web
+
+  The status is taken to be about the update this device is working on, and
+  names it with the `update_id` NervesHub sent, when it sent one.
   """
   @spec send_update_status(GenServer.server(), update_status()) :: :ok
   defdelegate send_update_status(server \\ Socket, status), to: Socket

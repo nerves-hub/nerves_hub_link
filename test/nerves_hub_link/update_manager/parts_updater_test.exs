@@ -92,7 +92,7 @@ defmodule NervesHubLink.UpdateManager.PartsUpdaterTest do
       apply_update(context, update_info)
 
       assert_receive {:fwup, {:ok, 0, _message}}, @timeout
-      assert_receive {:update_status, :completed}, @timeout
+      assert_receive {:update_status, :completed, _update_id}, @timeout
 
       assert File.read!(context.devpath) =~ "Hello, world!"
 
@@ -113,7 +113,7 @@ defmodule NervesHubLink.UpdateManager.PartsUpdaterTest do
 
       assert_receive {:update_status, {:started, _network_interface}}, @timeout
       assert_receive {:update_status, {:downloading, 100}}, @timeout
-      assert_receive {:update_status, :completed}, @timeout
+      assert_receive {:update_status, :completed, _update_id}, @timeout
     end
 
     test "downloads as a single part when the configured part size can't be right", context do
@@ -126,7 +126,7 @@ defmodule NervesHubLink.UpdateManager.PartsUpdaterTest do
 
       apply_update(context, update_info)
 
-      assert_receive {:update_status, :completed}, @timeout
+      assert_receive {:update_status, :completed, _update_id}, @timeout
       assert File.read!(context.devpath) =~ "Hello, world!"
 
       assert parts_on_disk(context) == [context.firmware]
@@ -137,7 +137,7 @@ defmodule NervesHubLink.UpdateManager.PartsUpdaterTest do
 
       apply_update(context, update_info)
 
-      assert_receive {:update_status, :completed}, @timeout
+      assert_receive {:update_status, :completed, _update_id}, @timeout
       assert File.read!(context.devpath) =~ "Hello, world!"
 
       assert parts_on_disk(context) == [context.firmware]
@@ -155,7 +155,7 @@ defmodule NervesHubLink.UpdateManager.PartsUpdaterTest do
       assert_receive {:range_request, first, _last}, @timeout
       assert first == 3 * @part_size
 
-      assert_receive {:update_status, :completed}, @timeout
+      assert_receive {:update_status, :completed, _update_id}, @timeout
       assert parts_on_disk(context) == expected_parts(context)
     end
 
@@ -170,7 +170,7 @@ defmodule NervesHubLink.UpdateManager.PartsUpdaterTest do
       assert_receive {:range_request, first, _last}, @timeout
       assert first == @part_size + 40
 
-      assert_receive {:update_status, :completed}, @timeout
+      assert_receive {:update_status, :completed, _update_id}, @timeout
       assert parts_on_disk(context) == expected_parts(context)
     end
 
@@ -187,7 +187,7 @@ defmodule NervesHubLink.UpdateManager.PartsUpdaterTest do
       assert_receive {:range_request, first, _last}, @timeout
       assert first == @part_size
 
-      assert_receive {:update_status, :completed}, @timeout
+      assert_receive {:update_status, :completed, _update_id}, @timeout
       assert parts_on_disk(context) == expected_parts(context)
     end
 
@@ -203,7 +203,7 @@ defmodule NervesHubLink.UpdateManager.PartsUpdaterTest do
 
       apply_update(context, update_info)
 
-      assert_receive {:update_status, :completed}, @timeout
+      assert_receive {:update_status, :completed, _update_id}, @timeout
       assert parts_on_disk(context) == expected_parts(context)
 
       # one request, so no part had to be downloaded a second time
@@ -218,7 +218,7 @@ defmodule NervesHubLink.UpdateManager.PartsUpdaterTest do
 
       apply_update(context, update_info)
 
-      assert_receive {:update_status, :completed}, @timeout
+      assert_receive {:update_status, :completed, _update_id}, @timeout
       assert File.read!(context.devpath) =~ "Hello, world!"
 
       refute_received {:range_request, _first, _last}
@@ -234,7 +234,7 @@ defmodule NervesHubLink.UpdateManager.PartsUpdaterTest do
 
       apply_update(context, update_info)
 
-      assert_receive {:update_status, :completed}, @timeout
+      assert_receive {:update_status, :completed, _update_id}, @timeout
       assert File.read!(context.devpath) =~ "Hello, world!"
 
       # 8 parts over 4 connections is two parts each, and the last range runs to
@@ -264,7 +264,7 @@ defmodule NervesHubLink.UpdateManager.PartsUpdaterTest do
 
       apply_update(context, update_info)
 
-      assert_receive {:update_status, :completed}, @timeout
+      assert_receive {:update_status, :completed, _update_id}, @timeout
 
       # four parts left to fetch and four connections to fetch them with, none of
       # which asks for anything that was already verified
@@ -293,7 +293,7 @@ defmodule NervesHubLink.UpdateManager.PartsUpdaterTest do
 
       apply_update(context, update_info)
 
-      assert_receive {:update_status, :completed}, @timeout
+      assert_receive {:update_status, :completed, _update_id}, @timeout
       assert File.read!(context.devpath) =~ "Hello, world!"
 
       assert parts_on_disk(context) == expected_parts(context)
@@ -313,7 +313,7 @@ defmodule NervesHubLink.UpdateManager.PartsUpdaterTest do
 
       apply_update(context, update_info)
 
-      assert_receive {:update_status, :completed}, @timeout
+      assert_receive {:update_status, :completed, _update_id}, @timeout
       assert File.read!(context.devpath) =~ "Hello, world!"
 
       # the whole file, then the part that failed and everything after it
@@ -334,7 +334,7 @@ defmodule NervesHubLink.UpdateManager.PartsUpdaterTest do
 
       apply_update(context, update_info)
 
-      assert_receive {:update_status, {:failed, message}}, @timeout
+      assert_receive {:update_status, {:failed, message}, _update_id}, @timeout
       assert message =~ "part_verification_failed"
 
       assert :counters.get(counter, 1) == 2
