@@ -1143,7 +1143,8 @@ defmodule NervesHubLink.SocketMessagesTest do
   end
 
   # The updater is faked with a process that never reports, so the update stays
-  # in progress until the test ends it. Returns the fake updater's pid.
+  # in progress until the test ends it. The fake updater's pid is sent to the
+  # test as `{:updater_pid, pid}`.
   defp expect_update_started() do
     test_pid = self()
 

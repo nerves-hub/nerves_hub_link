@@ -19,7 +19,7 @@ defmodule NervesHubLink.Message.UpdateInfoTest do
       assert {:ok, %UpdateInfo{update_id: nil}} = UpdateInfo.parse(payload())
     end
 
-    test "is nil when NervesHub sends none" do
+    test "is nil when NervesHub sends it as null" do
       assert {:ok, %UpdateInfo{update_id: nil}} =
                UpdateInfo.parse(Map.put(payload(), "update_id", nil))
     end
