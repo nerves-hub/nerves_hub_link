@@ -52,6 +52,8 @@ defmodule NervesHubLink.UpdateManagerTest do
   # no public key is available to check the firmware signature.
   @public_keys ["dGVzdC1wdWJsaWMta2V5"]
 
+  @update_id "0b6a3c4e-6f4f-4a8e-9f3c-6d2b1a7e5c90"
+
   setup :set_mox_global
   setup :verify_on_exit!
   setup :reset_update_alarm
@@ -115,7 +117,7 @@ defmodule NervesHubLink.UpdateManagerTest do
       manager = start_manager()
 
       assert UpdateManager.apply_update(manager, context.update_info, []) == :idle
-      assert_receive {:update_status, {:failed, reason}}
+      assert_receive {:update_status, {:failed, reason}, _update_id}
       assert reason =~ "Refusing unverified firmware"
     end
 
@@ -125,7 +127,7 @@ defmodule NervesHubLink.UpdateManagerTest do
       manager = start_manager()
 
       assert UpdateManager.apply_update(manager, context.update_info, []) == :idle
-      refute_receive {:update_status, :received}
+      refute_receive {:update_status, :received, _update_id}
     end
 
     test "a refused update does not raise the update alarm", context do
@@ -139,7 +141,7 @@ defmodule NervesHubLink.UpdateManagerTest do
       manager = start_manager()
 
       assert UpdateManager.apply_update(manager, context.update_info, [nil, :key]) == :idle
-      assert_receive {:update_status, {:failed, reason}}
+      assert_receive {:update_status, {:failed, reason}, _update_id}
       assert reason =~ "Refusing unverified firmware"
     end
 
@@ -163,7 +165,7 @@ defmodule NervesHubLink.UpdateManagerTest do
       manager = start_manager()
 
       assert UpdateManager.apply_update(manager, context.update_info, @public_keys) == :idle
-      assert_receive {:update_status, {:ignored, ""}}
+      assert_receive {:update_status, {:ignored, ""}, _update_id}
       refute alarm_set?(@update_alarm)
     end
 
@@ -173,7 +175,7 @@ defmodule NervesHubLink.UpdateManagerTest do
       manager = start_manager()
 
       assert UpdateManager.apply_update(manager, context.update_info, @public_keys) == :idle
-      assert_receive {:update_status, {:ignored, "on battery"}}
+      assert_receive {:update_status, {:ignored, "on battery"}, _update_id}
     end
 
     test "a rescheduled update is reported in minutes", context do
@@ -182,7 +184,7 @@ defmodule NervesHubLink.UpdateManagerTest do
       manager = start_manager()
 
       assert UpdateManager.apply_update(manager, context.update_info, @public_keys) == :idle
-      assert_receive {:update_status, {:reschedule, 10}}
+      assert_receive {:update_status, {:reschedule, 10}, _update_id}
     end
 
     test "a reschedule shorter than five minutes is raised to five", context do
@@ -191,7 +193,7 @@ defmodule NervesHubLink.UpdateManagerTest do
       manager = start_manager()
 
       assert UpdateManager.apply_update(manager, context.update_info, @public_keys) == :idle
-      assert_receive {:update_status, {:reschedule, 5}}
+      assert_receive {:update_status, {:reschedule, 5}, _update_id}
     end
   end
 
@@ -208,7 +210,7 @@ defmodule NervesHubLink.UpdateManagerTest do
     end
 
     test "the update is reported as received", _context do
-      assert_received {:update_status, :received}
+      assert_received {:update_status, :received, _update_id}
     end
 
     test "a duplicate update message doesn't restart the update", context do
@@ -228,7 +230,7 @@ defmodule NervesHubLink.UpdateManagerTest do
     test "a completed update is reported and the device reboots", context do
       exit_updater(context, {:shutdown, :update_complete})
 
-      assert_receive {:update_status, :completed}
+      assert_receive {:update_status, :completed, _update_id}
       assert_receive :reboot
 
       assert UpdateManager.status(context.manager) == :idle
@@ -239,7 +241,7 @@ defmodule NervesHubLink.UpdateManagerTest do
     test "a failed update is reported", context do
       exit_updater(context, {:shutdown, {:error, :closed}})
 
-      assert_receive {:update_status, {:failed, message}}
+      assert_receive {:update_status, {:failed, message}, _update_id}
       assert message =~ "Update failed"
       assert message =~ "closed"
 
@@ -250,7 +252,7 @@ defmodule NervesHubLink.UpdateManagerTest do
     test "a failed download is reported", context do
       exit_updater(context, {:shutdown, {:download_error, :max_disconnects_reached}})
 
-      assert_receive {:update_status, {:failed, message}}
+      assert_receive {:update_status, {:failed, message}, _update_id}
       assert message =~ "Download failed"
       assert message =~ "max_disconnects_reached"
 
@@ -261,7 +263,7 @@ defmodule NervesHubLink.UpdateManagerTest do
     test "a fwup failure is reported", context do
       exit_updater(context, {:shutdown, {:fwup_error, "Invalid signature"}})
 
-      assert_receive {:update_status, {:failed, message}}
+      assert_receive {:update_status, {:failed, message}, _update_id}
       assert message =~ "FWUP error"
       assert message =~ "Invalid signature"
 
@@ -272,7 +274,7 @@ defmodule NervesHubLink.UpdateManagerTest do
     test "an unexpected exit still releases the manager", context do
       exit_updater(context, :killed)
 
-      assert_receive {:update_status, {:failed, message}}
+      assert_receive {:update_status, {:failed, message}, _update_id}
       assert message =~ "Unexpected error"
 
       assert UpdateManager.status(context.manager) == :idle
@@ -282,8 +284,176 @@ defmodule NervesHubLink.UpdateManagerTest do
     test "the device is not rebooted after a failure", context do
       exit_updater(context, {:shutdown, {:fwup_error, "Invalid signature"}})
 
-      assert_receive {:update_status, {:failed, _message}}
+      assert_receive {:update_status, {:failed, _message}, _update_id}
       refute_receive :reboot, 100
+    end
+  end
+
+  describe "naming the update an offer's reports are about" do
+    @describetag update_id: @update_id
+
+    setup [:stub_client, :watch_socket]
+
+    test "a received update is reported with its ID", context do
+      stub(UpdaterMock, :start_update, fn _, _, _ -> {:ok, spawn(fn -> :ok end)} end)
+      manager = start_manager()
+
+      assert UpdateManager.apply_update(manager, context.update_info, @public_keys) == :updating
+      assert_receive {:update_status, :received, @update_id}
+    end
+
+    test "an ignored update is reported with its ID", context do
+      stub(ClientMock, :update_available, fn _ -> {:ignore, "on battery"} end)
+      manager = start_manager()
+
+      assert UpdateManager.apply_update(manager, context.update_info, @public_keys) == :idle
+      assert_receive {:update_status, :received, @update_id}
+      assert_receive {:update_status, {:ignored, "on battery"}, @update_id}
+    end
+
+    test "a rescheduled update is reported with its ID and the delay in minutes", context do
+      stub(ClientMock, :update_available, fn _ -> {:reschedule, 600_000} end)
+      manager = start_manager()
+
+      assert UpdateManager.apply_update(manager, context.update_info, @public_keys) == :idle
+      assert_receive {:update_status, {:reschedule, 10}, @update_id}
+    end
+
+    test "a rescheduled update with a reason is reported with its ID", context do
+      stub(ClientMock, :update_available, fn _ -> {:reschedule, 15, "busy"} end)
+      manager = start_manager()
+
+      assert UpdateManager.apply_update(manager, context.update_info, @public_keys) == :idle
+      assert_receive {:update_status, {:reschedule, 15, "busy"}, @update_id}
+    end
+
+    test "a refused update is reported with its ID", context do
+      manager = start_manager()
+
+      assert UpdateManager.apply_update(manager, context.update_info, []) == :idle
+      assert_receive {:update_status, {:failed, _reason}, @update_id}
+    end
+
+    @tag update_id: nil
+    test "reports name no update when NervesHub sent no ID", context do
+      stub(ClientMock, :update_available, fn _ -> :ignore end)
+      manager = start_manager()
+
+      assert UpdateManager.apply_update(manager, context.update_info, @public_keys) == :idle
+      assert_receive {:update_status, :received, nil}
+      assert_receive {:update_status, {:ignored, ""}, nil}
+    end
+  end
+
+  describe "naming the update when its updater exits" do
+    @describetag update_id: @update_id
+
+    setup [:stub_client, :watch_socket, :start_update]
+
+    test "a completed update is reported with its ID", context do
+      exit_updater(context, {:shutdown, :update_complete})
+
+      assert_receive {:update_status, :completed, @update_id}
+    end
+
+    for reason <- [
+          {:shutdown, {:error, :closed}},
+          {:shutdown, {:download_error, :max_disconnects_reached}},
+          {:shutdown, {:fwup_error, "Invalid signature"}},
+          :killed
+        ] do
+      test "an update that exits with #{inspect(reason)} is reported failed with its ID",
+           context do
+        exit_updater(context, unquote(Macro.escape(reason)))
+
+        assert_receive {:update_status, {:failed, _message}, @update_id}
+      end
+    end
+  end
+
+  describe "current_update_id/1" do
+    @describetag update_id: @update_id
+
+    setup [:stub_client, :watch_socket]
+
+    test "is nil before any update" do
+      assert UpdateManager.current_update_id(start_manager()) == nil
+    end
+
+    test "is nil after an update is ignored", context do
+      stub(ClientMock, :update_available, fn _ -> :ignore end)
+      manager = start_manager()
+
+      assert UpdateManager.apply_update(manager, context.update_info, @public_keys) == :idle
+      assert UpdateManager.current_update_id(manager) == nil
+    end
+
+    test "is nil after an update is rescheduled", context do
+      stub(ClientMock, :update_available, fn _ -> {:reschedule, 600_000} end)
+      manager = start_manager()
+
+      assert UpdateManager.apply_update(manager, context.update_info, @public_keys) == :idle
+      assert UpdateManager.current_update_id(manager) == nil
+    end
+
+    test "is nil after an update is refused", context do
+      manager = start_manager()
+
+      assert UpdateManager.apply_update(manager, context.update_info, []) == :idle
+      assert UpdateManager.current_update_id(manager) == nil
+    end
+  end
+
+  describe "current_update_id/1 once an update is taken" do
+    @describetag update_id: @update_id
+
+    setup [:stub_client, :watch_socket, :start_update]
+
+    test "is the update's ID while it's in progress", context do
+      assert UpdateManager.current_update_id(context.manager) == @update_id
+    end
+
+    test "keeps the first update's ID when another arrives during it", context do
+      another = %{context.update_info | update_id: "another-update"}
+
+      assert UpdateManager.apply_update(context.manager, another, @public_keys) == :updating
+      assert UpdateManager.current_update_id(context.manager) == @update_id
+    end
+
+    test "is kept after the update completes, until the device reboots", context do
+      exit_updater(context, {:shutdown, :update_complete})
+      assert_receive {:update_status, :completed, @update_id}
+
+      # NervesHub keeps the update going until the device joins on the new
+      # firmware, so a join before the reboot has to name it.
+      assert UpdateManager.status(context.manager) == :idle
+      assert UpdateManager.currently_downloading_uuid(context.manager) == nil
+      assert UpdateManager.current_update_id(context.manager) == @update_id
+    end
+
+    test "is kept when an offer arrives and is ignored while the reboot waits", context do
+      exit_updater(context, {:shutdown, :update_complete})
+      assert_receive {:update_status, :completed, @update_id}
+
+      stub(ClientMock, :update_available, fn _ -> :ignore end)
+      offer = %{context.update_info | update_id: "another-update"}
+
+      assert UpdateManager.apply_update(context.manager, offer, @public_keys) == :idle
+      assert_receive {:update_status, {:ignored, ""}, "another-update"}
+      assert UpdateManager.current_update_id(context.manager) == @update_id
+    end
+
+    test "is nil after the update fails", context do
+      exit_updater(context, {:shutdown, {:fwup_error, "Invalid signature"}})
+      assert_receive {:update_status, {:failed, _message}, @update_id}
+
+      assert UpdateManager.current_update_id(context.manager) == nil
+    end
+
+    @tag update_id: nil
+    test "is nil for an update NervesHub sent no ID with", context do
+      assert UpdateManager.status(context.manager) == :updating
+      assert UpdateManager.current_update_id(context.manager) == nil
     end
   end
 
@@ -315,14 +485,15 @@ defmodule NervesHubLink.UpdateManagerTest do
     :ok
   end
 
-  defp watch_socket(_context) do
+  # Tag a test or describe with `update_id:` for an update NervesHub named.
+  defp watch_socket(context) do
     _ = start_supervised!({SocketStub, self()})
-    {:ok, update_info: update_info()}
+    {:ok, update_info: update_info(context[:update_id])}
   end
 
   # Puts the manager into the `:updating` state with an updater pid the test
   # controls, so that updater exits can be simulated.
-  defp start_update(_context) do
+  defp start_update(context) do
     updater_pid = start_supervised!({Agent, fn -> :updating end}, id: :fake_updater)
 
     expect(UpdaterMock, :start_update, fn _update_info, _fwup_config, _keys ->
@@ -331,7 +502,7 @@ defmodule NervesHubLink.UpdateManagerTest do
 
     manager = start_manager()
 
-    update_info = update_info()
+    update_info = update_info(context[:update_id])
 
     assert UpdateManager.apply_update(manager, update_info, @public_keys) == :updating
 
@@ -354,10 +525,11 @@ defmodule NervesHubLink.UpdateManagerTest do
     })
   end
 
-  defp update_info() do
+  defp update_info(update_id) do
     %UpdateInfo{
       firmware_url: URI.parse("http://localhost/test.fw"),
-      firmware_meta: %FirmwareMetadata{uuid: "8a8b902c-d1a9-58aa-6111-04ab57c2f2a8"}
+      firmware_meta: %FirmwareMetadata{uuid: "8a8b902c-d1a9-58aa-6111-04ab57c2f2a8"},
+      update_id: update_id
     }
   end
 

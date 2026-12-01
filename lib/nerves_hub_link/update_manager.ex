@@ -20,6 +20,7 @@ defmodule NervesHubLink.UpdateManager do
   alias NervesHubLink.Client
   alias NervesHubLink.FwupConfig
   alias NervesHubLink.Message.UpdateInfo
+  alias NervesHubLink.Socket
   alias NervesHubLink.UpdateManager
   alias NervesHubLink.UpdateManager.Updater
 
@@ -31,6 +32,7 @@ defmodule NervesHubLink.UpdateManager do
     @moduledoc false
 
     @type t :: %__MODULE__{
+            current_update_id: nil | String.t(),
             fwup_config: FwupConfig.t(),
             status: UpdateManager.status(),
             update_info: nil | UpdateInfo.t(),
@@ -38,7 +40,8 @@ defmodule NervesHubLink.UpdateManager do
             updater_pid: nil | pid()
           }
 
-    defstruct fwup_config: nil,
+    defstruct current_update_id: nil,
+              fwup_config: nil,
               status: :idle,
               update_info: nil,
               updater: nil,
@@ -69,6 +72,18 @@ defmodule NervesHubLink.UpdateManager do
   @spec currently_downloading_uuid(GenServer.server()) :: uuid :: String.t() | nil
   def currently_downloading_uuid(manager \\ __MODULE__) do
     GenServer.call(manager, :currently_downloading_uuid)
+  end
+
+  @doc """
+  Returns the `update_id` of the update this device is working on, or nil.
+
+  That is from taking the update until the device reboots, so an update that
+  installed and is waiting for its reboot still counts. It is nil when the
+  update fails, or when NervesHub didn't send an `update_id` with it.
+  """
+  @spec current_update_id(GenServer.server()) :: String.t() | nil
+  def current_update_id(manager \\ __MODULE__) do
+    GenServer.call(manager, :current_update_id)
   end
 
   @doc """
@@ -124,6 +139,10 @@ defmodule NervesHubLink.UpdateManager do
     {:reply, state.update_info.firmware_meta.uuid, state}
   end
 
+  def handle_call(:current_update_id, _from, %State{} = state) do
+    {:reply, state.current_update_id, state}
+  end
+
   def handle_call(:status, _from, %State{} = state) do
     {:reply, state.status, state}
   end
@@ -140,8 +159,12 @@ defmodule NervesHubLink.UpdateManager do
       ) do
     Alarms.clear_alarm(NervesHubLink.UpdateInProgress)
     Logger.info("[NervesHubLink:UpdateManager] Update completed successfully")
-    NervesHubLink.send_update_status(:completed)
+    send_update_status(:completed, state.update_info)
     Client.initiate_reboot()
+
+    # NervesHub keeps the update in progress until the device rejoins on the new
+    # firmware, so `current_update_id` stays until the reboot, however long the
+    # client puts it off.
     {:noreply, %State{state | status: :idle, updater_pid: nil, update_info: nil}}
   end
 
@@ -151,8 +174,7 @@ defmodule NervesHubLink.UpdateManager do
       ) do
     Alarms.clear_alarm(NervesHubLink.UpdateInProgress)
     Logger.error("[NervesHubLink:UpdateManager] Update failed with reason : #{inspect(reason)}")
-    NervesHubLink.send_update_status({:failed, "Update failed : #{inspect(reason)}"})
-    {:noreply, %State{state | status: :idle, updater_pid: nil, update_info: nil}}
+    {:noreply, update_failed(state, "Update failed : #{inspect(reason)}")}
   end
 
   def handle_info(
@@ -161,8 +183,7 @@ defmodule NervesHubLink.UpdateManager do
       ) do
     Alarms.clear_alarm(NervesHubLink.UpdateInProgress)
     Logger.error("[NervesHubLink:UpdateManager] Download failed with reason : #{inspect(reason)}")
-    NervesHubLink.send_update_status({:failed, "Download failed : #{inspect(reason)}"})
-    {:noreply, %State{state | status: :idle, updater_pid: nil, update_info: nil}}
+    {:noreply, update_failed(state, "Download failed : #{inspect(reason)}")}
   end
 
   def handle_info(
@@ -171,8 +192,7 @@ defmodule NervesHubLink.UpdateManager do
       ) do
     Alarms.clear_alarm(NervesHubLink.UpdateInProgress)
     Logger.error("[NervesHubLink:UpdateManager] FWUP failed with reason : #{inspect(reason)}")
-    NervesHubLink.send_update_status({:failed, "FWUP error : #{inspect(reason)}"})
-    {:noreply, %State{state | status: :idle, updater_pid: nil, update_info: nil}}
+    {:noreply, update_failed(state, "FWUP error : #{inspect(reason)}")}
   end
 
   def handle_info({:EXIT, _, _} = msg, state) do
@@ -182,8 +202,22 @@ defmodule NervesHubLink.UpdateManager do
       "[NervesHubLink:UpdateManager] Unexpected :EXIT : pid #{inspect(msg)}, state #{inspect(state)}"
     )
 
-    NervesHubLink.send_update_status({:failed, "Unexpected error : #{inspect(msg)}"})
-    {:noreply, %{state | status: :idle, updater_pid: nil, update_info: nil}}
+    {:noreply, update_failed(state, "Unexpected error : #{inspect(msg)}")}
+  end
+
+  # Reports the failure against the update that failed, and forgets it, so a
+  # later join doesn't ask NervesHub to keep it going.
+  @spec update_failed(State.t(), String.t()) :: State.t()
+  defp update_failed(%State{} = state, reason) do
+    send_update_status({:failed, reason}, state.update_info)
+
+    %State{
+      state
+      | status: :idle,
+        updater_pid: nil,
+        update_info: nil,
+        current_update_id: nil
+    }
   end
 
   @spec maybe_update_firmware(UpdateInfo.t(), [binary()], State.t()) :: State.t()
@@ -211,8 +245,9 @@ defmodule NervesHubLink.UpdateManager do
         "[NervesHubLink:UpdateManager] Refusing firmware update : no public keys are available to verify the firmware signature"
       )
 
-      NervesHubLink.send_update_status(
-        {:failed, "Refusing unverified firmware : no public keys available"}
+      send_update_status(
+        {:failed, "Refusing unverified firmware : no public keys available"},
+        update_info
       )
 
       state
@@ -221,7 +256,7 @@ defmodule NervesHubLink.UpdateManager do
 
   @spec update_firmware(UpdateInfo.t(), [binary()], State.t()) :: State.t()
   defp update_firmware(%UpdateInfo{} = update_info, fwup_public_keys, %State{} = state) do
-    NervesHubLink.send_update_status(:received)
+    send_update_status(:received, update_info)
 
     case Client.update_available(update_info) do
       :apply ->
@@ -232,22 +267,28 @@ defmodule NervesHubLink.UpdateManager do
 
         Alarms.set_alarm({NervesHubLink.UpdateInProgress, []})
 
-        %State{state | status: :updating, updater_pid: updater_pid, update_info: update_info}
+        %State{
+          state
+          | status: :updating,
+            updater_pid: updater_pid,
+            update_info: update_info,
+            current_update_id: update_info.update_id
+        }
 
       :ignore ->
-        NervesHubLink.send_update_status({:ignored, ""})
+        send_update_status({:ignored, ""}, update_info)
         Logger.info("[NervesHubLink:UpdateManager] Ignoring firmware update")
         state
 
       {:ignore, reason} ->
-        NervesHubLink.send_update_status({:ignored, reason})
+        send_update_status({:ignored, reason}, update_info)
         Logger.info("[NervesHubLink:UpdateManager] Ignoring firmware update : #{reason}")
         state
 
       {:reschedule, ms} ->
         mins = round(ms / 60_000)
         delay_for = if(mins < 5, do: 5, else: mins)
-        NervesHubLink.send_update_status({:reschedule, delay_for})
+        send_update_status({:reschedule, delay_for}, update_info)
 
         Logger.info(
           "[NervesHubLink:UpdateManager] Requesting Hub reschedule firmware update for #{delay_for} minutes"
@@ -257,7 +298,7 @@ defmodule NervesHubLink.UpdateManager do
 
       {:reschedule, mins, reason} ->
         delay_for = if(mins < 5, do: 5, else: mins) |> round()
-        NervesHubLink.send_update_status({:reschedule, delay_for, reason})
+        send_update_status({:reschedule, delay_for, reason}, update_info)
 
         Logger.info(
           "[NervesHubLink:UpdateManager] Requesting Hub reschedule firmware update for #{delay_for} minutes"
@@ -266,4 +307,14 @@ defmodule NervesHubLink.UpdateManager do
         state
     end
   end
+
+  # Every report the manager sends is about a particular update, so it names
+  # that update rather than leaving the socket to assume the one in progress.
+  # That matters for an offer that isn't taken, and for a failure, which the
+  # socket may push after the manager has moved on.
+  @spec send_update_status(NervesHubLink.update_status(), UpdateInfo.t() | nil) :: :ok
+  defp send_update_status(status, %UpdateInfo{update_id: update_id}),
+    do: Socket.send_update_status(Socket, status, update_id)
+
+  defp send_update_status(status, nil), do: Socket.send_update_status(Socket, status, nil)
 end
