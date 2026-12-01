@@ -10,14 +10,15 @@ defmodule NervesHubLink.Message.UpdateInfo do
 
   alias NervesHubLink.Message.FirmwareMetadata
 
-  defstruct [:firmware_url, :firmware_meta, :size, :checksum, partials_checksums: []]
+  defstruct [:firmware_url, :firmware_meta, :size, :checksum, :update_id, partials_checksums: []]
 
   @type t() :: %__MODULE__{
           firmware_url: URI.t(),
           firmware_meta: FirmwareMetadata.t(),
           size: non_neg_integer() | nil,
           checksum: String.t() | nil,
-          partials_checksums: [String.t()]
+          partials_checksums: [String.t()],
+          update_id: String.t() | nil
         }
 
   @doc """
@@ -28,6 +29,11 @@ defmodule NervesHubLink.Message.UpdateInfo do
   whole file, and `partials_checksums` holds one hex encoded SHA256 per fixed
   size part of the file, in order. They are only sent by newer NervesHub
   servers, so they may be missing.
+
+  `update_id` names this attempt at the update, so NervesHub can tell the
+  device's reports about it from reports about any other. NervesHubLink sends it
+  back with every progress and status report about the update. It is `nil` from
+  a server that doesn't send one.
   """
   @spec parse(message :: map()) :: {:ok, t()} | {:error, :invalid_params}
   def parse(%{"firmware_meta" => %{} = meta, "firmware_url" => url} = params) do
@@ -38,10 +44,16 @@ defmodule NervesHubLink.Message.UpdateInfo do
          firmware_meta: firmware_meta,
          size: params["size"],
          checksum: params["checksum"],
-         partials_checksums: params["partials_checksums"] || []
+         partials_checksums: params["partials_checksums"] || [],
+         update_id: parse_update_id(params["update_id"])
        }}
     end
   end
 
   def parse(_), do: {:error, :invalid_params}
+
+  # NervesHub reads an empty ID as no ID, so it's dropped here rather than sent
+  # back with every report.
+  defp parse_update_id(update_id) when is_binary(update_id) and update_id != "", do: update_id
+  defp parse_update_id(_update_id), do: nil
 end

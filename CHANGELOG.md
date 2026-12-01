@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+* Added
+  * Reports now name the update they are about. NervesHub sends an `update_id` with each update, which `NervesHubLink.Message.UpdateInfo` now carries, and the device sends it back with every progress and status report about that update, so NervesHub never applies a report about one update to another. While the device is working on an update, from taking it until it reboots, it also joins the device channel with `current_update_id`, alongside `currently_downloading_uuid`. `NervesHubLink.UpdateManager.current_update_id/1` returns it. Against a NervesHub that doesn't send an `update_id`, the device leaves it out and nothing changes. (#532)
+
+* Fixed
+  * A device that reconnected after installing an update, but before its reboot, had NervesHub abandon the update and count it as a failure. With a NervesHub that sends update IDs, the update is now kept until the device joins on the new firmware. (#532)
+  * Rejoining the device channel after NervesHub closed it reused the join params from when the socket connected, so the rejoin could name an update that had since ended, or miss one that had started. It now says what is true at the rejoin. (#532)
+
 ## [2.14.0] - 2026-11-18
 
 * Added
