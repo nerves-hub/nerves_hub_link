@@ -906,16 +906,18 @@ defmodule NervesHubLink.UpdateManager.PartsUpdater do
   defp expected_part?(_entry, _count), do: false
 
   defp update_dir(%UpdateInfo{} = update_info) do
-    Path.join(cache_dir(), update_id(update_info))
+    Path.join(cache_dir(), update_dir_name(update_info))
   end
 
-  # The firmware URL is signed and changes between attempts, so the firmware
-  # UUID is what ties a download to the update it belongs to.
-  defp update_id(%UpdateInfo{firmware_meta: %{uuid: uuid}}) when is_binary(uuid) and uuid != "" do
+  # The firmware URL is signed and the `update_id` names a single attempt, and
+  # both change between attempts, so the firmware UUID is what ties a download
+  # to the parts an earlier attempt left behind.
+  defp update_dir_name(%UpdateInfo{firmware_meta: %{uuid: uuid}})
+       when is_binary(uuid) and uuid != "" do
     safe_name(uuid)
   end
 
-  defp update_id(%UpdateInfo{firmware_url: firmware_url}) do
+  defp update_dir_name(%UpdateInfo{firmware_url: firmware_url}) do
     firmware_url
     |> URI.to_string()
     |> String.split("/")
