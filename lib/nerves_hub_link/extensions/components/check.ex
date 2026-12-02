@@ -10,6 +10,8 @@ defmodule NervesHubLink.Extensions.Components.Check do
   # Each mirrors what the platform refuses: a value that passes here is one
   # NervesHub accepts.
 
+  require Logger
+
   @namespace_pattern ~r/\A[a-z][a-z0-9_]{0,31}\z/
   @name_pattern ~r/\A[a-z][a-z0-9_]{0,63}\z/
 
@@ -129,4 +131,10 @@ defmodule NervesHubLink.Extensions.Components.Check do
   # NervesHub counts the limit. A grapheme count would let through a string
   # made of combining characters that the platform then refuses.
   defp too_long?(value, max), do: length(String.to_charlist(value)) > max
+
+  @doc "Log a warning about one component, named by its key."
+  @spec warn({String.t(), String.t()}, String.t()) :: :ok
+  def warn({namespace, serial}, message) do
+    Logger.warning("[NervesHubLink.Extensions.Components] #{namespace} #{serial} #{message}")
+  end
 end

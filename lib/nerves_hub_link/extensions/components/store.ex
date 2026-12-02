@@ -84,10 +84,17 @@ defmodule NervesHubLink.Extensions.Components.Store do
 
   @doc """
   Queue one report of readings. A cast, because readings are the one thing an
-  application sends often, and it shouldn't wait on the socket to do it.
+  application sends often, and it shouldn't wait on the socket to do it. The
+  store is looked up first, since a cast to a name nothing has would still
+  return `:ok`.
   """
-  @spec readings(map()) :: :ok
-  def readings(report), do: GenServer.cast(__MODULE__, {:readings, report})
+  @spec readings(map()) :: :ok | {:error, :not_running}
+  def readings(report) do
+    case GenServer.whereis(__MODULE__) do
+      nil -> {:error, :not_running}
+      pid -> GenServer.cast(pid, {:readings, report})
+    end
+  end
 
   @doc "Answer `components:sync`: send the set now."
   @spec answer_sync() :: :ok
@@ -122,13 +129,14 @@ defmodule NervesHubLink.Extensions.Components.Store do
        # Absent is not the same as empty: absent says nothing about state,
        # and leaves what NervesHub has stored alone.
        states: %{},
-       # The components in the last snapshot NervesHub accepted from us, which
-       # are the ones it will take readings and state changes for.
+       # The components in the last snapshot pushed to NervesHub, which are
+       # the ones it will take readings and state changes for.
        sent: MapSet.new(),
        last_sent: nil,
        snapshot_timer: nil,
        changed_since: nil,
-       readings: [],
+       # `{seq, key, report}`, oldest first. `held` is its length.
+       readings: :queue.new(),
        held: 0,
        next_seq: 0,
        dropped: 0,
@@ -324,7 +332,7 @@ defmodule NervesHubLink.Extensions.Components.Store do
   defp cancel_snapshot(state), do: %{state | snapshot_timer: nil, changed_since: nil}
 
   defp hold(state, key, report) do
-    readings = state.readings ++ [{state.next_seq, key, report}]
+    readings = :queue.in({state.next_seq, key, report}, state.readings)
     state = %{state | readings: readings, held: state.held + 1, next_seq: state.next_seq + 1}
 
     if state.held > state.max_readings do
@@ -335,7 +343,8 @@ defmodule NervesHubLink.Extensions.Components.Store do
         )
       end
 
-      %{state | readings: tl(state.readings), held: state.held - 1, dropped: state.dropped + 1}
+      {_oldest, readings} = :queue.out(state.readings)
+      %{state | readings: readings, held: state.held - 1, dropped: state.dropped + 1}
     else
       state
     end
@@ -344,22 +353,36 @@ defmodule NervesHubLink.Extensions.Components.Store do
   # Readings for a component that has left the set would wait for a snapshot
   # that is never going to list it.
   defp forget_readings(state) do
-    readings =
-      Enum.filter(state.readings, fn {_seq, key, _report} ->
-        Map.has_key?(state.components, key)
-      end)
-
-    %{state | readings: readings, held: length(readings)}
+    keep_readings(state, fn {_seq, key, _report} -> Map.has_key?(state.components, key) end)
   end
 
-  defp sendable(state) do
-    Enum.filter(state.readings, fn {_seq, key, _report} -> MapSet.member?(state.sent, key) end)
+  # Rebuilds the queue and its count together, so `held` never needs a
+  # `:queue.len/1`.
+  defp keep_readings(state, keep?) do
+    {kept, held} =
+      :queue.fold(
+        fn reading, {kept, held} ->
+          if keep?.(reading), do: {[reading | kept], held + 1}, else: {kept, held}
+        end,
+        {[], 0},
+        state.readings
+      )
+
+    %{state | readings: :queue.from_list(Enum.reverse(kept)), held: held}
+  end
+
+  # The oldest `count` readings held for components NervesHub has been sent.
+  defp sendable(state, count) do
+    state.readings
+    |> :queue.to_list()
+    |> Stream.filter(fn {_seq, key, _report} -> MapSet.member?(state.sent, key) end)
+    |> Enum.take(count)
   end
 
   # At most one message a second. Nothing is scheduled while every reading
   # held is waiting for a snapshot; sending the snapshot schedules them.
   defp schedule_readings(%{readings_timer: nil} = state) do
-    if sendable(state) == [] do
+    if sendable(state, 1) == [] do
       state
     else
       delay =
@@ -380,7 +403,7 @@ defmodule NervesHubLink.Extensions.Components.Store do
   defp schedule_readings(state), do: state
 
   defp send_readings(state) do
-    case state |> sendable() |> Enum.take(@max_reports_per_message) do
+    case sendable(state, @max_reports_per_message) do
       [] -> state
       batch -> send_batch(state, batch)
     end
@@ -393,15 +416,8 @@ defmodule NervesHubLink.Extensions.Components.Store do
       {:ok, _ref} ->
         sent = MapSet.new(batch, fn {seq, _key, _report} -> seq end)
 
-        readings =
-          Enum.reject(state.readings, fn {seq, _key, _report} -> MapSet.member?(sent, seq) end)
-
-        state
-        |> Map.merge(%{
-          readings: readings,
-          held: length(readings),
-          readings_sent_at: System.monotonic_time(:millisecond)
-        })
+        %{state | readings_sent_at: System.monotonic_time(:millisecond)}
+        |> keep_readings(fn {seq, _key, _report} -> not MapSet.member?(sent, seq) end)
         |> report_dropped()
         |> schedule_readings()
 

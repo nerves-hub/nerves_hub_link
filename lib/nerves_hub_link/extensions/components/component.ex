@@ -55,8 +55,6 @@ defmodule NervesHubLink.Extensions.Components.Component do
 
   alias NervesHubLink.Extensions.Components.Check
 
-  require Logger
-
   @max_states 8
   @max_versions 16
 
@@ -146,14 +144,17 @@ defmodule NervesHubLink.Extensions.Components.Component do
           [{name, value}]
         else
           {:error, reason} ->
-            warn(key, "dropped a state: #{reason}")
+            Check.warn(key, "dropped a state: #{reason}")
             []
         end
       end)
       |> Enum.sort()
 
     if length(checked) > @max_states do
-      warn(key, "has more than #{@max_states} states; sending the first #{@max_states} by name")
+      Check.warn(
+        key,
+        "has more than #{@max_states} states; sending the first #{@max_states} by name"
+      )
     end
 
     checked |> Enum.take(@max_states) |> Map.new()
@@ -181,14 +182,17 @@ defmodule NervesHubLink.Extensions.Components.Component do
             []
 
           {:error, reason} ->
-            warn(key, "dropped a version: #{reason}")
+            Check.warn(key, "dropped a version: #{reason}")
             []
         end
       end)
       |> Enum.sort_by(fn {name, _version} -> {name != "firmware", name} end)
 
     if length(checked) > @max_versions do
-      warn(key, "has more than #{@max_versions} versions; sending firmware and the first by key")
+      Check.warn(
+        key,
+        "has more than #{@max_versions} versions; sending firmware and the first by key"
+      )
     end
 
     checked |> Enum.take(@max_versions) |> Map.new()
@@ -237,7 +241,7 @@ defmodule NervesHubLink.Extensions.Components.Component do
           Map.put(entry, name, value)
 
         {:error, reason} ->
-          warn(key, "dropped #{name}: #{reason}")
+          Check.warn(key, "dropped #{name}: #{reason}")
           entry
       end
     end)
@@ -249,7 +253,11 @@ defmodule NervesHubLink.Extensions.Components.Component do
     do: Map.put(entry, "reachable", reachable)
 
   defp put_reachable(entry, reachable, key) do
-    warn(key, "dropped reachable: must be true or false, got #{inspect(reachable, limit: 5)}")
+    Check.warn(
+      key,
+      "dropped reachable: must be true or false, got #{inspect(reachable, limit: 5)}"
+    )
+
     entry
   end
 
@@ -261,7 +269,7 @@ defmodule NervesHubLink.Extensions.Components.Component do
         Map.put(entry, "last_seen_at", at)
 
       {:error, reason} ->
-        warn(key, "dropped last_seen_at: #{reason}")
+        Check.warn(key, "dropped last_seen_at: #{reason}")
         entry
     end
   end
@@ -278,7 +286,7 @@ defmodule NervesHubLink.Extensions.Components.Component do
   end
 
   defp put_versions(entry, versions, key) do
-    warn(
+    Check.warn(
       key,
       "dropped versions: must be a map of key to version, got #{inspect(versions, limit: 5)}"
     )
@@ -294,11 +302,11 @@ defmodule NervesHubLink.Extensions.Components.Component do
     do: Map.put(entry, "state", state(state, key))
 
   defp put_state(entry, state, key) do
-    warn(key, "dropped state: must be a map of state to value, got #{inspect(state, limit: 5)}")
-    entry
-  end
+    Check.warn(
+      key,
+      "dropped state: must be a map of state to value, got #{inspect(state, limit: 5)}"
+    )
 
-  defp warn({namespace, serial}, message) do
-    Logger.warning("[NervesHubLink.Extensions.Components] #{namespace} #{serial} #{message}")
+    entry
   end
 end
