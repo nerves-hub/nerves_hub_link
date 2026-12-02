@@ -198,10 +198,6 @@ defmodule NervesHubLink.Extensions.Components.Component do
     checked |> Enum.take(@max_versions) |> Map.new()
   end
 
-  @doc false
-  @spec max_versions() :: 16
-  def max_versions(), do: @max_versions
-
   defp version_string(%Version{} = version, name),
     do: Check.optional(to_string(version), "version #{name}")
 
