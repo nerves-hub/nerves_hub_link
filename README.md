@@ -43,6 +43,42 @@ The following sections will walk you through updating your Nerves project to wor
 
 Many of the steps below can be automated by NervesHub users to set up automatic firmware updates from CI and to manufacture large numbers of devices.
 
+### Setting up with an AI coding agent
+
+If you use an AI coding agent, you can paste this prompt into it from your Nerves project's directory. It has the agent read this README at the version it installs, ask you what only you know, and keep your product secret out of your code.
+
+```text
+Add NervesHubLink to this Nerves project, so its devices connect to NervesHub
+and receive firmware updates.
+
+Before changing anything, ask me:
+1. Which NervesHub instance the devices connect to. For NervesCloud it's
+   devices.nervescloud.com; a self-hosted instance has its own host.
+2. How devices authenticate: a product shared secret (for trying things out),
+   or a certificate for each device (for production) held on a NervesKey, a TPM,
+   or in files on the device.
+3. Whether to turn on the remote IEx console in the NervesHub web UI.
+4. Which target to build for, if MIX_TARGET isn't set.
+
+Then add the latest nerves_hub_link from Hex to the target dependencies in
+mix.exs and run mix deps.get. From then on, follow the docs for the version
+you installed rather than what you remember, since older versions are
+configured differently: deps/nerves_hub_link/README.md, and the guides at
+https://nerves-hub-link.hexdocs.pm/<version>/.
+
+Rules:
+- nerves_hub_link runs only on the device. Add it for target builds, never
+  the host, and put its config in config/target.exs.
+- Never write a product secret, private key or certificate into the project's
+  files. For a shared secret, read NERVES_HUB_PRODUCT_KEY and
+  NERVES_HUB_PRODUCT_SECRET from the environment when the firmware is built.
+- Change only what's needed to connect. Leave extensions and how updates are
+  applied at their defaults.
+
+You're done when mix firmware builds for my target. Then tell me how to burn it
+and where the device will show up in NervesHub.
+```
+
 ### Adding NervesHubLink to your project
 
 The first step is to add `nerves_hub_link` to your target dependencies in your
