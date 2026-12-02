@@ -56,9 +56,6 @@ defmodule NervesHubLink.Extensions.Components.Refresher do
     * `{:error, reason}` - the check failed. It is logged, and answered as
       `:ok` would be.
 
-  Returning `:ok` is how an application that pushes changes with
-  `set_components/1` as they happen says it has nothing to add.
-
   ## How long it may take
 
   It runs in a process of its own, so a slow check holds up nothing else.

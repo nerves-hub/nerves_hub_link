@@ -279,6 +279,20 @@ defmodule NervesHubLink.Extensions.ComponentsTest do
       assert log =~ "dropped versions"
     end
 
+    test "drops a struct given as versions or state rather than raising" do
+      version = Version.parse!("2.2.1")
+
+      {result, log} = with_log(fn -> Component.new(Map.put(@probe, :versions, version)) end)
+      assert {:ok, entry} = result
+      refute Map.has_key?(entry, "versions")
+      assert log =~ "dropped versions"
+
+      {result, log} = with_log(fn -> Component.new(Map.put(@probe, :state, version)) end)
+      assert {:ok, entry} = result
+      refute Map.has_key?(entry, "state")
+      assert log =~ "dropped state"
+    end
+
     test "keeps at most 16 versions, firmware and then the first by key" do
       versions =
         Map.new(1..20, &{"part_#{&1 |> Integer.to_string() |> String.pad_leading(2, "0")}", "1"})

@@ -18,49 +18,35 @@ defmodule NervesHubLink.Extensions.Components.Check do
   @max_string_length 255
   @max_state_value_length 64
 
-  @doc "The longest state value NervesHub stores, in characters."
-  @spec max_state_value_length() :: 64
-  def max_state_value_length(), do: @max_state_value_length
-
   @doc """
   A namespace, as a string: lower case letters, digits and `_`, starting with a
   letter, at most 32 characters. An atom is accepted for convenience.
   """
   @spec namespace(term()) :: {:ok, String.t()} | {:error, String.t()}
-  def namespace(namespace) do
-    with {:ok, namespace} <- text(namespace, "namespace") do
-      if Regex.match?(@namespace_pattern, namespace),
-        do: {:ok, namespace},
-        else:
-          {:error,
-           "namespace #{inspect(namespace)} must match #{inspect(@namespace_pattern.source)}"}
-    end
-  end
+  def namespace(namespace), do: matching(namespace, "namespace", @namespace_pattern)
 
   @doc """
   A key in a component's `versions`, as a string: written as a namespace is.
   An atom is accepted, since `firmware:` is how Elixir code writes one.
   """
   @spec version_key(term()) :: {:ok, String.t()} | {:error, String.t()}
-  def version_key(key) do
-    with {:ok, key} <- text(key, "version key") do
-      if Regex.match?(@namespace_pattern, key),
-        do: {:ok, key},
-        else:
-          {:error, "version key #{inspect(key)} must match #{inspect(@namespace_pattern.source)}"}
-    end
-  end
+  def version_key(key), do: matching(key, "version key", @namespace_pattern)
 
   @doc """
   A reading or state name, as a string: lower case letters, digits and `_`,
   starting with a letter, at most 64 characters.
   """
   @spec name(term(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
-  def name(name, what) do
-    with {:ok, name} <- text(name, what) do
-      if Regex.match?(@name_pattern, name),
-        do: {:ok, name},
-        else: {:error, "#{what} #{inspect(name)} must match #{inspect(@name_pattern.source)}"}
+  def name(name, what), do: matching(name, what, @name_pattern)
+
+  @doc """
+  A state value: a non-empty string of at most 64 characters. An atom is
+  accepted, since `:locked` is how Elixir code tends to hold one.
+  """
+  @spec state_value(term()) :: {:ok, String.t()} | {:error, String.t()}
+  def state_value(value) do
+    with {:ok, value} <- text(value, "state value") do
+      required(value, "state value", @max_state_value_length)
     end
   end
 
@@ -106,6 +92,14 @@ defmodule NervesHubLink.Extensions.Components.Check do
   @doc "Now, as the platform reads a device's clock."
   @spec now() :: DateTime.t()
   def now(), do: DateTime.utc_now() |> DateTime.truncate(:millisecond)
+
+  defp matching(value, what, pattern) do
+    with {:ok, value} <- text(value, what) do
+      if Regex.match?(pattern, value),
+        do: {:ok, value},
+        else: {:error, "#{what} #{inspect(value)} must match #{inspect(pattern.source)}"}
+    end
+  end
 
   # A name or value written as an atom (`:lock`, `:unlocked`) is the natural
   # thing to write in Elixir, and the wire has no atoms to lose.
