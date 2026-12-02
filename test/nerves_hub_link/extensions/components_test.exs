@@ -171,12 +171,12 @@ defmodule NervesHubLink.Extensions.ComponentsTest do
     end
 
     test "accepts string keys, as a component read from JSON has" do
-      assert {:ok, %{"namespace" => "usb", "serial" => "1-1.3"}} =
+      assert {:ok, %{"namespace" => "usb", "serial" => "0403:6001:A50285BI"}} =
                Component.new(%{
                  "namespace" => "usb",
                  "vendor" => "0403",
                  "model" => "6001",
-                 "serial" => "1-1.3"
+                 "serial" => "0403:6001:A50285BI"
                })
     end
 
