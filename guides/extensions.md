@@ -84,7 +84,7 @@ The set goes to NervesHub when NervesHub asks, which it does as soon as the exte
 `serial` is required for every component, because it is how NervesHub tells one from the next. For a component without a serial number, send the first of these it has:
 
 1. A hardware ID: a serial number, a unique chip ID, a radio address.
-2. Where it is on the device, when nothing else is connected there: `i2c-1:76`, a USB port path like `1-1.3`.
+2. Where it is on the device, when nothing else is connected there: `i2c-1:76`, a USB port path like `1-1.3`. In the `usb` namespace the port path follows the vendor and product ID after `@`: `1a86:7523@1-1.3`.
 3. Your application's own name for it, when the application knows which one it is: `freezer-probe-a`.
 4. The model, when the device can only ever have one of it, such as a power controller soldered to the board.
 

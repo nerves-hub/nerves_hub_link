@@ -84,11 +84,18 @@ defmodule NervesHubLink.Extensions.Components do
   | `zigbee` | Manufacturer code, 4 hex digits | The Basic cluster's model identifier: `SNZB-02D` | IEEE address, `00:12:4b:00:2a:3f:91:c7` |
   | `zwave` | Manufacturer ID, 4 hex digits | Product type and product ID, `8002:0600` | The node's DSK, or `homeid:nodeid` for a node without one |
   | `ble` | Bluetooth SIG company identifier, 4 hex digits | Yours | The device address, `c4:5b:be:01:22:9f` |
-  | `usb` | Vendor ID, 4 hex digits | Product ID, 4 hex digits | The serial number string, or `address` when it has none |
+  | `usb` | Vendor ID, 4 hex digits | Product ID, 4 hex digits | Vendor ID, product ID and serial number string, `0403:6001:A50285BI`, or the port path after `@` when it has none, `1a86:7523@1-1.3` |
   | `custom` | Yours | Yours | Yours |
 
   Hex is lower case with no `0x`. Any other namespace of lower case letters,
   digits and `_` is accepted, but use `custom` until a convention is agreed.
+
+  A USB `serial` starts with the vendor and product ID because a serial number
+  is only meant to be unique for one vendor and product, and plenty of cheap
+  devices share one, such as `0001`. A device that comes back under another
+  vendor or product ID while its firmware is updated, as many do in their
+  bootloader, should go on being reported under the IDs it normally has until
+  it returns.
 
   `serial` is required, even for a component without a serial number, because
   it is how NervesHub tells one component from the next. Send the first of
