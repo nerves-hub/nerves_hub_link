@@ -70,7 +70,7 @@ defmodule NervesHubLink.Extensions.Components do
       is still sent at least every thirty seconds.
 
   Call `set_components/1` as often as you like. A set that comes out the same
-  as the one NervesHub already has is not sent again.
+  as the last one sent is not sent again.
 
   ## Namespaces, and what `vendor`, `model` and `serial` mean
 
@@ -157,8 +157,10 @@ defmodule NervesHubLink.Extensions.Components do
 
   NervesHub rejects a whole snapshot when anything in it is wrong. So every
   component, reading and state change is checked on the device first, against
-  the rules NervesHub applies, and a bad one is logged and left out rather
-  than sent. A mistake in one component costs that component and no others.
+  the rules NervesHub applies. A bad component or reading is logged and left
+  out, so a mistake in one component costs that component and no others. A
+  state change that fails, or a report with no readings left, isn't logged:
+  `report_state/5` or `report_readings/4` returns `{:error, reason}`.
   """
 
   use NervesHubLink.Extensions, name: "components", version: "0.1.0"
