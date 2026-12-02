@@ -8,7 +8,6 @@ defmodule NervesHubLink.Extensions.Components.StateChange do
   # One `components:state` frame: a component's state taking a new value.
 
   alias NervesHubLink.Extensions.Components.Check
-  alias NervesHubLink.Extensions.Components.Component
 
   @type t() :: %{String.t() => String.t()}
 
@@ -24,7 +23,7 @@ defmodule NervesHubLink.Extensions.Components.StateChange do
     with {:ok, namespace} <- Check.namespace(namespace),
          {:ok, serial} <- Check.required(serial, "serial"),
          {:ok, state} <- Check.name(state, "state"),
-         {:ok, value} <- Component.state_value(value),
+         {:ok, value} <- Check.state_value(value),
          {:ok, detail} <- Check.optional(Keyword.get(opts, :detail), "detail"),
          {:ok, changed_at} <- changed_at(Keyword.get_lazy(opts, :changed_at, &Check.now/0)) do
       %{"namespace" => namespace, "serial" => serial, "state" => state, "value" => value}

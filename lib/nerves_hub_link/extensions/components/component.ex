@@ -140,7 +140,7 @@ defmodule NervesHubLink.Extensions.Components.Component do
     checked =
       Enum.flat_map(state, fn {name, value} ->
         with {:ok, name} <- Check.name(name, "state"),
-             {:ok, value} <- state_value(value) do
+             {:ok, value} <- Check.state_value(value) do
           [{name, value}]
         else
           {:error, reason} ->
@@ -207,15 +207,6 @@ defmodule NervesHubLink.Extensions.Components.Component do
   @spec max_states() :: 8
   def max_states(), do: @max_states
 
-  @doc false
-  # A state value: a non-empty string of at most 64 characters. An atom is
-  # accepted, since `:locked` is how Elixir code tends to hold one.
-  @spec state_value(term()) :: {:ok, String.t()} | {:error, String.t()}
-  def state_value(value) when is_atom(value) and value not in [nil, true, false],
-    do: state_value(Atom.to_string(value))
-
-  def state_value(value), do: Check.required(value, "state value", Check.max_state_value_length())
-
   # Atom keys are what Elixir code writes; string keys are what a component
   # read from JSON or a database has. An atom key wins when a map has both.
   defp field(component, key) do
@@ -274,7 +265,9 @@ defmodule NervesHubLink.Extensions.Components.Component do
   # map: the component holds nothing it reports a version for.
   defp put_versions(entry, nil, _key), do: entry
 
-  defp put_versions(entry, versions, key) when is_map(versions) do
+  # A struct is a map, but not one of key to version: a `%Version{}` given as
+  # the whole field is dropped here rather than raising in `versions/2`.
+  defp put_versions(entry, versions, key) when is_map(versions) and not is_struct(versions) do
     case versions(versions, key) do
       checked when map_size(checked) == 0 -> entry
       checked -> Map.put(entry, "versions", checked)
@@ -294,7 +287,7 @@ defmodule NervesHubLink.Extensions.Components.Component do
   # `%{}` tells NervesHub the component has no state at all.
   defp put_state(entry, nil, _key), do: entry
 
-  defp put_state(entry, state, key) when is_map(state),
+  defp put_state(entry, state, key) when is_map(state) and not is_struct(state),
     do: Map.put(entry, "state", state(state, key))
 
   defp put_state(entry, state, key) do
