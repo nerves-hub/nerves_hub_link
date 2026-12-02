@@ -261,8 +261,9 @@ defmodule NervesHubLink.Extensions.Components do
   `battery` in percent, `co2` in ppm.
 
   A reading with a name or value NervesHub would refuse is dropped and logged,
-  and the rest are reported. NervesHub keeps 20 readings a report, so past
-  that only the first 20 by name are sent.
+  and the rest are reported. A report with none left isn't logged, and returns
+  `{:error, reason}`. NervesHub keeps 20 readings a report, so past that only
+  the first 20 by name are sent.
 
   Readings for a component that isn't in the set are logged and dropped.
 
@@ -279,13 +280,8 @@ defmodule NervesHubLink.Extensions.Components do
           :ok | {:error, error()}
   def report_readings(namespace, serial, readings, opts \\ []) do
     case Reading.new(namespace, serial, readings, opts) do
-      {:ok, report} ->
-        # Checked here rather than left to the cast, which would say `:ok` to
-        # a store that isn't there.
-        if Process.whereis(Store), do: Store.readings(report), else: {:error, :not_running}
-
-      {:error, _reason} = error ->
-        error
+      {:ok, report} -> Store.readings(report)
+      {:error, _reason} = error -> error
     end
   end
 

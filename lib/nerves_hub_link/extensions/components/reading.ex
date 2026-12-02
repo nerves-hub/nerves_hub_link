@@ -10,8 +10,6 @@ defmodule NervesHubLink.Extensions.Components.Reading do
 
   alias NervesHubLink.Extensions.Components.Check
 
-  require Logger
-
   # What NervesHub keeps of one report. It keeps the first 20 names in sorted
   # order, so the same are dropped here and the device logs which.
   @max_metrics 20
@@ -50,18 +48,22 @@ defmodule NervesHubLink.Extensions.Components.Reading do
             [{name, value}]
 
           {:ok, name} ->
-            warn(key, "dropped reading #{name}: #{inspect(value, limit: 5)} is not a number")
+            Check.warn(
+              key,
+              "dropped reading #{name}: #{inspect(value, limit: 5)} is not a number"
+            )
+
             []
 
           {:error, reason} ->
-            warn(key, "dropped a reading: #{reason}")
+            Check.warn(key, "dropped a reading: #{reason}")
             []
         end
       end)
       |> Enum.sort()
 
     if length(checked) > @max_metrics do
-      warn(
+      Check.warn(
         key,
         "reported more than #{@max_metrics} readings at once; sending the first #{@max_metrics} by name"
       )
@@ -75,8 +77,4 @@ defmodule NervesHubLink.Extensions.Components.Reading do
 
   defp metrics(metrics, _key),
     do: {:error, "readings must be a map of name to number, got #{inspect(metrics, limit: 5)}"}
-
-  defp warn({namespace, serial}, message) do
-    Logger.warning("[NervesHubLink.Extensions.Components] #{namespace} #{serial} #{message}")
-  end
 end

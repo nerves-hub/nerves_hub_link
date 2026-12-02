@@ -155,7 +155,7 @@ Whatever answers runs in a process of its own, so a slow check holds up nothing 
 
 NervesHub rejects a whole snapshot when anything in it is wrong, and a rejected snapshot changes nothing. So every component, reading and state change is checked on the device first, against the same rules: required fields present, namespaces and names in the right form, no more than 500 components or 8 states, and no string over 255 characters.
 
-A component that fails is logged and left out, and the rest are sent. An optional field that fails is dropped from its component, which is still sent: a component listed without its name is better than one NervesHub shows as Missing. A reading or state change that fails is logged and `report_readings/4` or `report_state/5` returns `{:error, reason}`.
+A component that fails is logged and left out, and the rest are sent. An optional field that fails is dropped from its component, which is still sent: a component listed without its name is better than one NervesHub shows as Missing. A reading with a bad name or value is dropped with a warning, and the rest of the report is sent. A report with nothing left to send, or a state change that fails, isn't logged: `report_readings/4` or `report_state/5` returns `{:error, reason}` instead.
 
 ## Error Reports
 
