@@ -64,6 +64,39 @@ defmodule NervesHubLink.Configurator.SharedSecretTest do
     end
   end
 
+  describe "available?/1" do
+    test "is true with a product key and secret" do
+      assert SharedSecret.available?(config())
+    end
+
+    test "is true with a device key and secret" do
+      assert SharedSecret.available?(%Config{
+               shared_secret: [key: "nhd_test", secret: "test-secret"]
+             })
+    end
+
+    test "is false without a shared secret" do
+      refute SharedSecret.available?(%Config{})
+      refute SharedSecret.available?(%Config{shared_secret: nil})
+    end
+
+    test "is false with a key and no secret" do
+      refute SharedSecret.available?(%Config{shared_secret: [product_key: "nhp_test"]})
+    end
+
+    # What `System.get_env/1` gives a config that reads them from an unset or
+    # empty environment variable when the firmware is built.
+    test "is false with empty or missing values" do
+      refute SharedSecret.available?(%Config{
+               shared_secret: [product_key: "", product_secret: ""]
+             })
+
+      refute SharedSecret.available?(%Config{
+               shared_secret: [product_key: nil, product_secret: nil]
+             })
+    end
+  end
+
   describe "server_time_hint/1" do
     test "returns the parsed DateTime from a 4xx upgrade failure" do
       dt = ~U[2030-01-03 12:34:56Z]

@@ -69,6 +69,8 @@ Then you specify which configurator `NervesHubLink` should use in `config.exs`:
 config :nerves_hub_link, configurator: MyApp.Configurator
 ```
 
+A configurator that can only be used on some devices can implement `c:NervesHubLink.Configurator.available?/1` and be listed in `:configurator_order` instead, ahead of the one to use otherwise. See [Choosing a configurator](`m:NervesHubLink.Configurator#module-choosing-a-configurator`).
+
 ## Retrying firmware downloads
 
 Firmware and Archive downloads are resilient to network issues and can be retried automatically.

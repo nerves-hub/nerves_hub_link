@@ -9,6 +9,33 @@ defmodule NervesHubLink.ConfiguratorTest do
 
   alias NervesHubLink.Configurator
 
+  defmodule NoOpinion do
+    @behaviour NervesHubLink.Configurator
+
+    @impl NervesHubLink.Configurator
+    def build(config), do: config
+  end
+
+  defmodule Unavailable do
+    @behaviour NervesHubLink.Configurator
+
+    @impl NervesHubLink.Configurator
+    def available?(_config), do: false
+
+    @impl NervesHubLink.Configurator
+    def build(config), do: config
+  end
+
+  defmodule AlsoUnavailable do
+    @behaviour NervesHubLink.Configurator
+
+    @impl NervesHubLink.Configurator
+    def available?(_config), do: false
+
+    @impl NervesHubLink.Configurator
+    def build(config), do: config
+  end
+
   test "inserts socket_opts from ssl" do
     ssl = [
       versions: [:"tlsv1.2"],
@@ -78,6 +105,149 @@ defmodule NervesHubLink.ConfiguratorTest do
 
       assert user_agents(config) == ["custom#acme-link/1.4.0"]
     end
+  end
+
+  describe "choosing a configurator" do
+    # The test environment has both the nerves_key and tpm dependencies, and
+    # no shared secret configured.
+
+    test "is the NervesKey by default when its dependency is present, as it always was" do
+      assert Configurator.fetch_configurator() == Configurator.NervesKey
+    end
+
+    test "is still the NervesKey by default when a shared secret is configured too" do
+      put_shared_secret()
+
+      assert Configurator.fetch_configurator() == Configurator.NervesKey
+    end
+
+    test "uses :configurator over :configurator_order" do
+      put_env(:configurator, NoOpinion)
+      put_env(:configurator_order, [Configurator.SharedSecret])
+
+      assert Configurator.fetch_configurator() == NoOpinion
+    end
+
+    test "uses :configurator even when it says it isn't available" do
+      put_env(:configurator, Unavailable)
+
+      assert Configurator.fetch_configurator() == Unavailable
+    end
+
+    test "takes the first available configurator in :configurator_order" do
+      put_env(:configurator_order, [Unavailable, NoOpinion, Configurator.NervesKey])
+
+      assert Configurator.fetch_configurator() == NoOpinion
+    end
+
+    test "skips configurators that aren't loaded" do
+      put_env(:configurator_order, [NervesHubLink.Configurator.NotLoaded, NoOpinion])
+
+      assert Configurator.fetch_configurator() == NoOpinion
+    end
+
+    test "can prefer a shared secret when one is configured, and fall back to the NervesKey" do
+      put_env(:configurator_order, [Configurator.SharedSecret, Configurator.NervesKey])
+
+      assert Configurator.fetch_configurator() == Configurator.NervesKey
+
+      put_shared_secret()
+
+      assert Configurator.fetch_configurator() == Configurator.SharedSecret
+    end
+
+    test "uses the last loaded configurator when none is available" do
+      put_env(:configurator_order, [Unavailable, AlsoUnavailable, NotLoaded])
+
+      assert Configurator.fetch_configurator() == AlsoUnavailable
+    end
+
+    test "refuses an order where nothing is loaded" do
+      put_env(:configurator_order, [NotLoaded])
+
+      assert_raise ArgumentError,
+                   ~r/none of the configurators/,
+                   &Configurator.fetch_configurator/0
+    end
+
+    test "refuses an order that isn't a list of modules" do
+      for order <- [[], NoOpinion, ["NoOpinion"]] do
+        put_env(:configurator_order, order)
+
+        assert_raise ArgumentError,
+                     ~r/must be a list of configurator modules/,
+                     &Configurator.fetch_configurator/0
+      end
+    end
+  end
+
+  describe "the log line naming the configurator" do
+    import ExUnit.CaptureLog
+
+    test "says when :configurator chose it" do
+      put_env(:configurator, NoOpinion)
+
+      log = capture_log(&Configurator.build/0)
+
+      assert log =~ "[info]"
+      assert log =~ "Configuring the connection with #{inspect(NoOpinion)}, set by :configurator"
+    end
+
+    test "says when :configurator_order chose it" do
+      put_env(:configurator_order, [Unavailable, NoOpinion])
+
+      log = capture_log(&Configurator.build/0)
+
+      assert log =~ "[info]"
+
+      assert log =~
+               "Configuring the connection with #{inspect(NoOpinion)}, the first available in :configurator_order"
+    end
+
+    test "warns when the default order passed a configured shared secret over" do
+      put_shared_secret()
+
+      log = capture_log(&Configurator.build/0)
+
+      assert log =~ "[warning]"
+
+      assert log =~
+               "Configuring the connection with NervesHubLink.Configurator.NervesKey, the first of " <>
+                 "[NervesHubLink.Configurator.NervesKey, NervesHubLink.Configurator.TPM, NervesHubLink.Configurator.SharedSecret]"
+
+      assert log =~ "Set :configurator or :configurator_order to choose one explicitly."
+    end
+
+    test "doesn't warn when :configurator_order was set explicitly" do
+      put_shared_secret()
+
+      put_env(:configurator_order, [
+        Configurator.NervesKey,
+        Configurator.TPM,
+        Configurator.SharedSecret
+      ])
+
+      log = capture_log(&Configurator.build/0)
+
+      refute log =~ "[warning]"
+      assert log =~ "the first available in :configurator_order"
+    end
+
+    test "warns when none was available" do
+      put_env(:configurator_order, [Unavailable])
+
+      log = capture_log(&Configurator.build/0)
+
+      assert log =~ "[warning]"
+
+      assert log =~
+               "None of the configurators in :configurator_order is available: [#{inspect(Unavailable)}]. " <>
+                 "Trying #{inspect(Unavailable)}, the last one that is loaded."
+    end
+  end
+
+  defp put_shared_secret() do
+    put_env(:shared_secret, product_key: "nhp_test", product_secret: "test-secret")
   end
 
   defp user_agents(config) do

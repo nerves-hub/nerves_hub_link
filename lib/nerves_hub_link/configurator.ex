@@ -19,6 +19,49 @@ defmodule NervesHubLink.Configurator do
 
   If you want to control the firmware updates look at `NervesHubLink.Client`
   instead.
+
+  ## Choosing a configurator
+
+  `build/0` uses the configurator named by `:configurator` when there is one:
+
+      config :nerves_hub_link, configurator: NervesHubLink.Configurator.LocalCertKey
+
+  Otherwise it uses the first configurator in `:configurator_order` that is
+  available on this device. The default order is:
+
+      config :nerves_hub_link,
+        configurator_order: [
+          NervesHubLink.Configurator.NervesKey,
+          NervesHubLink.Configurator.TPM,
+          NervesHubLink.Configurator.SharedSecret
+        ]
+
+  A configurator isn't available when its module isn't loaded, which is the
+  case for `NervesHubLink.Configurator.NervesKey` and
+  `NervesHubLink.Configurator.TPM` when the `nerves_key` or `tpm` dependency
+  isn't in the project, or when its `c:available?/1` returns `false`.
+  `NervesHubLink.Configurator.SharedSecret` is available when a shared secret
+  key and secret are configured.
+
+  So by default a project with the `nerves_key` dependency authenticates with
+  its NervesKey, even when it also configures a shared secret. To prefer the
+  shared secret when one is configured, and use the NervesKey otherwise:
+
+      config :nerves_hub_link,
+        configurator_order: [
+          NervesHubLink.Configurator.SharedSecret,
+          NervesHubLink.Configurator.NervesKey
+        ]
+
+  When none of them is available, the last one in the order that is loaded is
+  used anyway, so that the error it fails with says what is missing. With the
+  default order that is `NervesHubLink.Configurator.SharedSecret`, as it always
+  has been.
+
+  The configurator chosen, and why, is logged when the connection is
+  configured. It is logged as a warning when the default order had more than
+  one to choose from, since a dependency added for some other reason can be
+  enough to change how a device authenticates.
   """
 
   alias __MODULE__.Config
@@ -100,34 +143,128 @@ defmodule NervesHubLink.Configurator do
 
   @callback build(%Config{}) :: Config.t()
 
+  @doc """
+  Whether this configurator can configure the connection on this device.
+
+  It's asked only when choosing a configurator from `:configurator_order`. A
+  configurator named by `:configurator` is used whether it's available or not.
+  It receives the configuration read from the application environment, before
+  any configurator has built on it.
+
+  Optional: a configurator without it is available whenever its module is
+  loaded. It's called for every configurator in the order, including the ones
+  that end up unused, so it should be quick and change nothing.
+  """
+  @callback available?(Config.t()) :: boolean()
+
+  @optional_callbacks available?: 1
+
   @fwup_devpath "nerves_fw_devpath"
+
+  @default_configurator_order [
+    NervesHubLink.Configurator.NervesKey,
+    NervesHubLink.Configurator.TPM,
+    NervesHubLink.Configurator.SharedSecret
+  ]
 
   @spec build :: Config.t()
   def build() do
-    configurator = fetch_configurator()
+    base = base_config()
+    {configurator, reason} = choose_configurator(base)
+    log_choice(configurator, reason)
 
-    base_config()
+    base
     |> configurator.build()
     |> add_socket_opts()
     |> add_fwup_public_keys()
     |> add_archive_public_keys()
   end
 
+  @doc """
+  The configurator `build/0` uses.
+
+  See [Choosing a configurator](#module-choosing-a-configurator) for how it's
+  chosen.
+  """
   @spec fetch_configurator :: atom()
   def fetch_configurator() do
-    cond do
-      configurator = Application.get_env(:nerves_hub_link, :configurator) ->
-        configurator
+    {configurator, _reason} =
+      choose_configurator(struct(Config, Application.get_all_env(:nerves_hub_link)))
 
-      Code.ensure_loaded?(NervesKey) ->
-        NervesHubLink.Configurator.NervesKey
+    configurator
+  end
 
-      Code.ensure_loaded?(TPM) ->
-        NervesHubLink.Configurator.TPM
+  defp choose_configurator(config) do
+    if configurator = Application.get_env(:nerves_hub_link, :configurator) do
+      {configurator, :configurator}
+    else
+      {order, source} = configurator_order()
 
-      true ->
-        NervesHubLink.Configurator.SharedSecret
+      case Enum.filter(order, &available?(&1, config)) do
+        [configurator | _] = available -> {configurator, {:order, source, available}}
+        [] -> {last_loaded!(order), {:none_available, order}}
+      end
     end
+  end
+
+  defp configurator_order() do
+    case Application.fetch_env(:nerves_hub_link, :configurator_order) do
+      :error ->
+        {@default_configurator_order, :default}
+
+      {:ok, [_ | _] = order} ->
+        if Enum.all?(order, &is_atom/1) do
+          {order, :configured}
+        else
+          raise ArgumentError,
+                ":configurator_order must be a list of configurator modules, got: #{inspect(order)}"
+        end
+
+      {:ok, other} ->
+        raise ArgumentError,
+              ":configurator_order must be a list of configurator modules, got: #{inspect(other)}"
+    end
+  end
+
+  defp available?(configurator, config) do
+    Code.ensure_loaded?(configurator) and
+      (not function_exported?(configurator, :available?, 1) or
+         configurator.available?(config) == true)
+  end
+
+  defp last_loaded!(order) do
+    case order |> Enum.reverse() |> Enum.find(&Code.ensure_loaded?/1) do
+      nil ->
+        raise ArgumentError,
+              "none of the configurators in :configurator_order is loaded: #{inspect(order)}"
+
+      configurator ->
+        configurator
+    end
+  end
+
+  defp log_choice(configurator, :configurator) do
+    Logger.info(
+      "[NervesHubLink] Configuring the connection with #{inspect(configurator)}, set by :configurator"
+    )
+  end
+
+  defp log_choice(configurator, {:order, :default, [_, _ | _] = available}) do
+    Logger.warning(
+      "[NervesHubLink] Configuring the connection with #{inspect(configurator)}, the first of #{inspect(available)}, which are all available. Set :configurator or :configurator_order to choose one explicitly."
+    )
+  end
+
+  defp log_choice(configurator, {:order, _source, _available}) do
+    Logger.info(
+      "[NervesHubLink] Configuring the connection with #{inspect(configurator)}, the first available in :configurator_order"
+    )
+  end
+
+  defp log_choice(configurator, {:none_available, order}) do
+    Logger.warning(
+      "[NervesHubLink] None of the configurators in :configurator_order is available: #{inspect(order)}. Trying #{inspect(configurator)}, the last one that is loaded."
+    )
   end
 
   defp add_socket_opts(config) do

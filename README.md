@@ -166,6 +166,22 @@ config :nerves_hub_link,
 
 For more information on how to generate device certificates, please read the ["Initializing devices"](#https://github.com/nerves-hub/nerves_hub_cli#initializing-devices) section in the `NervesHubCLI` readme.
 
+#### When more than one method is available
+
+Without a `configurator`, `NervesHubLink` uses the first of these that is available: NervesKey when the `nerves_key` dependency is present, TPM when the `tpm` dependency is present, and otherwise a shared secret. A project with the `nerves_key` dependency therefore uses its NervesKey even when it also configures a shared secret. The configurator chosen is logged at startup, as a warning when more than one was available.
+
+To change the order, set `configurator_order`. This uses a shared secret when one is configured, and the NervesKey otherwise:
+
+```elixir
+config :nerves_hub_link,
+  configurator_order: [
+    NervesHubLink.Configurator.SharedSecret,
+    NervesHubLink.Configurator.NervesKey
+  ]
+```
+
+A `configurator` that is set is always used. See `NervesHubLink.Configurator` for the details, and for making a custom configurator say whether it is available.
+
 #### Additional notes
 
 Any [valid Erlang ssl socket option](http://erlang.org/doc/man/ssl.html#TLS/DTLS%20OPTION%20DESCRIPTIONS%20-%20COMMON%20for%20SERVER%20and%20CLIENT) can go in the `:ssl` key. These options are passed to [Mint](https://hex.pm/packages/mint) by [Slipstream](https://hex.pm/packages/slipstream), which `NervesHubLink` uses for websocket connections.
