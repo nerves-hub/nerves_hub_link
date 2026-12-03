@@ -15,6 +15,21 @@ defmodule NervesHubLink.Extensions.Components.Store do
   # Everything here arrives already checked (see `Component`, `Reading` and
   # `StateChange`), so what is held is exactly what goes on the wire.
   #
+  # ## Whose components
+  #
+  # The set has two parts. The application's is replaced by `set/1` and
+  # changed by `put/1` and `delete/1`. Each source's (see `Components.Source`)
+  # is replaced by `set_source/2`, and nothing the application does touches
+  # it. `components` is the two merged, and is what everything else reads.
+  # Where both have a component, the application's description is the one
+  # sent, so an application can describe something a source found better than
+  # the source can.
+  #
+  # A source's state is merged into the component's rather than replacing it,
+  # so states the application reports for the same component survive the
+  # source's next answer. `source_states` remembers which state names each
+  # source gave for each component, so the ones it stops giving are taken out.
+  #
   # ## What is sent when
   #
   #   * A snapshot answers every `components:sync`, straight away.
@@ -77,6 +92,10 @@ defmodule NervesHubLink.Extensions.Components.Store do
   @spec delete(Component.key()) :: :ok | {:error, :not_running}
   def delete(key), do: call({:delete, key})
 
+  @doc "Replace one source's part of the set."
+  @spec set_source(term(), [Component.t()]) :: :ok | {:error, :not_running}
+  def set_source(source, entries), do: call({:set_source, source, entries})
+
   @doc "Record a component's state taking a new value."
   @spec state(map()) ::
           :ok | {:error, :unknown_component | :too_many_states | :not_running}
@@ -124,6 +143,10 @@ defmodule NervesHubLink.Extensions.Components.Store do
   def init(opts) do
     {:ok,
      %{
+       # The two parts of the set, and the two merged. See "Whose components".
+       app: %{},
+       sourced: %{},
+       source_states: %{},
        components: %{},
        # Per component, only once something has said what its state is.
        # Absent is not the same as empty: absent says nothing about state,
@@ -151,42 +174,44 @@ defmodule NervesHubLink.Extensions.Components.Store do
 
   @impl GenServer
   def handle_call({:set, entries}, _from, state) do
-    components = Map.new(entries, &{Component.key(&1), Map.delete(&1, "state")})
+    app = Map.new(entries, &{Component.key(&1), Map.delete(&1, "state")})
 
     # A component listed without `state` keeps what the device last said about
-    # it. Only a component that has gone takes its state with it.
-    states =
-      Enum.reduce(entries, Map.take(state.states, Map.keys(components)), fn entry, states ->
-        case entry do
-          %{"state" => component_state} -> Map.put(states, Component.key(entry), component_state)
-          _no_state -> states
-        end
-      end)
+    # it. Only a component that has gone takes its state with it, which
+    # `update_set/2` sees to.
+    {:reply, :ok, update_set(%{state | app: app}, put_states(state.states, entries))}
+  end
 
-    {:reply, :ok, update_set(state, components, states)}
+  def handle_call({:set_source, source, entries}, _from, state) do
+    part = Map.new(entries, &{Component.key(&1), Map.delete(&1, "state")})
+    owned_before = Map.get(state.source_states, source, %{})
+    {states, owned} = merge_source_states(state.states, owned_before, entries)
+
+    state = %{
+      state
+      | sourced: Map.put(state.sourced, source, part),
+        source_states: Map.put(state.source_states, source, owned)
+    }
+
+    {:reply, :ok, update_set(state, states)}
   end
 
   def handle_call({:put, entry}, _from, state) do
     key = Component.key(entry)
 
-    if not Map.has_key?(state.components, key) and map_size(state.components) >= @max_components do
+    if not Map.has_key?(state.app, key) and map_size(state.app) >= @max_components do
       {:reply, {:error, :too_many_components}, state}
     else
-      components = Map.put(state.components, key, Map.delete(entry, "state"))
+      app = Map.put(state.app, key, Map.delete(entry, "state"))
 
-      states =
-        case entry do
-          %{"state" => component_state} -> Map.put(state.states, key, component_state)
-          _no_state -> state.states
-        end
-
-      {:reply, :ok, update_set(state, components, states)}
+      {:reply, :ok, update_set(%{state | app: app}, put_states(state.states, [entry]))}
     end
   end
 
+  # A source that still lists the component keeps it in the set, with its
+  # state.
   def handle_call({:delete, key}, _from, state) do
-    {:reply, :ok,
-     update_set(state, Map.delete(state.components, key), Map.delete(state.states, key))}
+    {:reply, :ok, update_set(%{state | app: Map.delete(state.app, key)}, state.states)}
   end
 
   def handle_call({:state, %{"state" => name, "value" => value} = frame}, _from, state) do
@@ -269,11 +294,98 @@ defmodule NervesHubLink.Extensions.Components.Store do
   # A timer cancelled after it had already fired.
   def handle_info(_message, state), do: {:noreply, state}
 
-  defp update_set(state, components, states) do
+  defp update_set(state, states) do
     before = snapshot(state)
-    state = %{state | components: components, states: states} |> forget_readings()
+    components = merged(state.app, state.sourced)
+
+    state =
+      %{state | components: components, states: Map.take(states, Map.keys(components))}
+      |> forget_readings()
 
     if snapshot(state) == before, do: state, else: schedule_snapshot(state)
+  end
+
+  defp put_states(states, entries) do
+    Enum.reduce(entries, states, fn
+      %{"state" => component_state} = entry, states ->
+        Map.put(states, Component.key(entry), component_state)
+
+      _no_state, states ->
+        states
+    end)
+  end
+
+  # Takes out the state names a source gave last time, then merges in what it
+  # gives now. A name the component already has from the application is
+  # replaced; a new one is only added while the component has room for it,
+  # since NervesHub rejects a whole snapshot with a component over the limit.
+  defp merge_source_states(states, owned_before, entries) do
+    states =
+      Enum.reduce(owned_before, states, fn {key, names}, states ->
+        case Map.fetch(states, key) do
+          {:ok, current} -> Map.put(states, key, Map.drop(current, names))
+          :error -> states
+        end
+      end)
+
+    Enum.reduce(entries, {states, %{}}, fn
+      %{"state" => source_state} = entry, {states, owned} ->
+        key = Component.key(entry)
+        current = Map.get(states, key, %{})
+
+        {existing, new} =
+          Enum.split_with(source_state, fn {name, _} -> Map.has_key?(current, name) end)
+
+        room = max(Component.max_states() - map_size(current), 0)
+        # What it had before keeps its place, so a full component doesn't swap
+        # one of the source's states for another from one answer to the next.
+        held = Map.get(owned_before, key, [])
+
+        {added, left_out} =
+          new
+          |> Enum.sort_by(fn {name, _value} -> {name not in held, name} end)
+          |> Enum.split(room)
+
+        if left_out != [] do
+          {namespace, serial} = key
+
+          Logger.warning(
+            "[NervesHubLink.Extensions.Components] #{namespace} #{serial} has #{Component.max_states()} states; " <>
+              "left out #{Enum.map_join(left_out, ", ", &elem(&1, 0))} from its source"
+          )
+        end
+
+        kept = Map.new(existing ++ added)
+
+        {Map.put(states, key, Map.merge(current, kept)), Map.put(owned, key, Map.keys(kept))}
+
+      _no_state, acc ->
+        acc
+    end)
+  end
+
+  # The application's components, then the sources' that it doesn't also
+  # have, as many as fit in what NervesHub accepts. The application's set is
+  # already held to that, so only a source's can be left out.
+  defp merged(app, sourced) do
+    from_sources =
+      sourced
+      |> Map.values()
+      |> Enum.reduce(%{}, &Map.merge(&2, &1))
+      |> Map.drop(Map.keys(app))
+
+    room = @max_components - map_size(app)
+
+    if map_size(from_sources) > room do
+      Logger.error(
+        "[NervesHubLink.Extensions.Components] the set has #{map_size(app) + map_size(from_sources)} components " <>
+          "and NervesHub accepts #{@max_components}; left out #{map_size(from_sources) - room} from sources"
+      )
+
+      from_sources |> Enum.sort() |> Enum.take(room) |> Map.new() |> Map.merge(app)
+    else
+      Map.merge(from_sources, app)
+    end
   end
 
   defp snapshot(state) do
