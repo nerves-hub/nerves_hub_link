@@ -113,7 +113,9 @@ defmodule NervesHubLink.Extensions.Components.NetworkInterfacesTest do
           end
         end)
 
-      assert log == ""
+      # Only this extension's warnings: the test is async, and the log has
+      # every process's lines in it.
+      refute log =~ "[NervesHubLink.Extensions.Components]"
     end
 
     test "names the link type from the ARP hardware type without a DEVTYPE", %{
