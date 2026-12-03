@@ -13,12 +13,14 @@ defmodule NervesHubLink.Extensions.Components.Sources do
   # Started with the store, from application start, so a source's components
   # are in the set before NervesHub first asks for it.
   #
-  # Readings are only reported while the extension is attached. A source's
-  # readings are taken on a timer whether anyone is listening or not, and
-  # held readings share a buffer with the application's: a device that spent
-  # a day offline would otherwise fill it with interface counters and drop the
-  # application's readings to make room. Network interface counters are
-  # totals, so a reading not taken while detached loses nothing.
+  # Readings are only reported while they can be sent: the extension is
+  # attached and the extensions channel is joined. Both, because a dropped
+  # connection doesn't detach extensions. A source's readings are taken on a
+  # timer whether anyone is listening or not, and held readings share a buffer
+  # with the application's: a device that spent a day offline would otherwise
+  # fill it with interface counters and drop the application's readings to
+  # make room. Network interface counters are totals, so a reading not taken
+  # while offline loses nothing.
 
   use GenServer
 
@@ -26,6 +28,7 @@ defmodule NervesHubLink.Extensions.Components.Sources do
   alias NervesHubLink.Extensions.Components.Component
   alias NervesHubLink.Extensions.Components.Config
   alias NervesHubLink.Extensions.Components.Store
+  alias NervesHubLink.Socket
 
   require Logger
 
@@ -90,6 +93,13 @@ defmodule NervesHubLink.Extensions.Components.Sources do
   # A timer replaced by an ask NervesHub prompted.
   def handle_info(_message, state), do: {:noreply, state}
 
+  # A socket that is busy, or not running, counts as not connected.
+  defp sendable?() do
+    GenServer.whereis(Components) != nil and Socket.check_connection(:extensions) == true
+  catch
+    :exit, _reason -> false
+  end
+
   defp usable?({module, _opts}) do
     if Code.ensure_loaded?(module) and function_exported?(module, :components, 1) do
       true
@@ -104,16 +114,16 @@ defmodule NervesHubLink.Extensions.Components.Sources do
   end
 
   defp ask_all(state) do
-    attached? = GenServer.whereis(Components) != nil
+    sendable? = sendable?()
 
-    # Forgotten while detached, so the first readings after NervesHub attaches
-    # again are all sent, whether or not they changed.
-    state = if attached?, do: state, else: %{state | reported: %{}}
+    # Forgotten while they can't be sent, so the first readings once they can
+    # are all sent, whether or not they changed.
+    state = if sendable?, do: state, else: %{state | reported: %{}}
 
     state =
       Enum.reduce(state.sources, state, fn source, state ->
         :ok = update_components(source)
-        if attached?, do: report_readings(source, state), else: state
+        if sendable?, do: report_readings(source, state), else: state
       end)
 
     timer = make_ref()
@@ -156,7 +166,7 @@ defmodule NervesHubLink.Extensions.Components.Sources do
     if function_exported?(module, :readings, 1) do
       case ask(module, :readings, opts) do
         {:ok, readings} when is_list(readings) ->
-          Enum.reduce(readings, state, &report/2)
+          Enum.reduce(readings, state, &report(module, &1, &2))
 
         {:ok, other} ->
           unexpected(module, :readings, other)
@@ -170,20 +180,33 @@ defmodule NervesHubLink.Extensions.Components.Sources do
     end
   end
 
-  defp report({namespace, serial, readings}, state) when is_map(readings) do
+  defp report(module, {namespace, serial, readings}, state) when is_map(readings) do
     key = {to_string(namespace), serial}
 
     if Map.get(state.reported, key) == readings do
       state
     else
       case Components.report_readings(namespace, serial, readings) do
-        :ok -> put_in(state.reported[key], readings)
-        {:error, _reason} -> state
+        :ok ->
+          put_in(state.reported[key], readings)
+
+        # Something about the readings NervesHub would refuse. Anything else,
+        # such as the store not running, isn't the source's doing.
+        {:error, reason} when is_binary(reason) ->
+          Logger.warning(
+            "[NervesHubLink.Extensions.Components] left out readings from #{inspect(module)} " <>
+              "for #{namespace} #{serial}: #{reason}"
+          )
+
+          state
+
+        {:error, _reason} ->
+          state
       end
     end
   end
 
-  defp report(other, state) do
+  defp report(_module, other, state) do
     Logger.warning(
       "[NervesHubLink.Extensions.Components] ignoring readings #{inspect(other, limit: 5)}: " <>
         "expected {namespace, serial, readings}"

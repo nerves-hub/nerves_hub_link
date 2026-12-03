@@ -25,6 +25,11 @@ defmodule NervesHubLink.Extensions.Components.Store do
   # sent, so an application can describe something a source found better than
   # the source can.
   #
+  # A source's state is merged into the component's rather than replacing it,
+  # so states the application reports for the same component survive the
+  # source's next answer. `source_states` remembers which state names each
+  # source gave for each component, so the ones it stops giving are taken out.
+  #
   # ## What is sent when
   #
   #   * A snapshot answers every `components:sync`, straight away.
@@ -141,6 +146,7 @@ defmodule NervesHubLink.Extensions.Components.Store do
        # The two parts of the set, and the two merged. See "Whose components".
        app: %{},
        sourced: %{},
+       source_states: %{},
        components: %{},
        # Per component, only once something has said what its state is.
        # Absent is not the same as empty: absent says nothing about state,
@@ -178,15 +184,22 @@ defmodule NervesHubLink.Extensions.Components.Store do
 
   def handle_call({:set_source, source, entries}, _from, state) do
     part = Map.new(entries, &{Component.key(&1), Map.delete(&1, "state")})
-    sourced = Map.put(state.sourced, source, part)
+    owned_before = Map.get(state.source_states, source, %{})
+    {states, owned} = merge_source_states(state.states, owned_before, entries)
 
-    {:reply, :ok, update_set(%{state | sourced: sourced}, put_states(state.states, entries))}
+    state = %{
+      state
+      | sourced: Map.put(state.sourced, source, part),
+        source_states: Map.put(state.source_states, source, owned)
+    }
+
+    {:reply, :ok, update_set(state, states)}
   end
 
   def handle_call({:put, entry}, _from, state) do
     key = Component.key(entry)
 
-    if not Map.has_key?(state.components, key) and map_size(state.components) >= @max_components do
+    if not Map.has_key?(state.app, key) and map_size(state.app) >= @max_components do
       {:reply, {:error, :too_many_components}, state}
     else
       app = Map.put(state.app, key, Map.delete(entry, "state"))
@@ -299,6 +312,55 @@ defmodule NervesHubLink.Extensions.Components.Store do
 
       _no_state, states ->
         states
+    end)
+  end
+
+  # Takes out the state names a source gave last time, then merges in what it
+  # gives now. A name the component already has from the application is
+  # replaced; a new one is only added while the component has room for it,
+  # since NervesHub rejects a whole snapshot with a component over the limit.
+  defp merge_source_states(states, owned_before, entries) do
+    states =
+      Enum.reduce(owned_before, states, fn {key, names}, states ->
+        case Map.fetch(states, key) do
+          {:ok, current} -> Map.put(states, key, Map.drop(current, names))
+          :error -> states
+        end
+      end)
+
+    Enum.reduce(entries, {states, %{}}, fn
+      %{"state" => source_state} = entry, {states, owned} ->
+        key = Component.key(entry)
+        current = Map.get(states, key, %{})
+
+        {existing, new} =
+          Enum.split_with(source_state, fn {name, _} -> Map.has_key?(current, name) end)
+
+        room = max(Component.max_states() - map_size(current), 0)
+        # What it had before keeps its place, so a full component doesn't swap
+        # one of the source's states for another from one answer to the next.
+        held = Map.get(owned_before, key, [])
+
+        {added, left_out} =
+          new
+          |> Enum.sort_by(fn {name, _value} -> {name not in held, name} end)
+          |> Enum.split(room)
+
+        if left_out != [] do
+          {namespace, serial} = key
+
+          Logger.warning(
+            "[NervesHubLink.Extensions.Components] #{namespace} #{serial} has #{Component.max_states()} states; " <>
+              "left out #{Enum.map_join(left_out, ", ", &elem(&1, 0))} from its source"
+          )
+        end
+
+        kept = Map.new(existing ++ added)
+
+        {Map.put(states, key, Map.merge(current, kept)), Map.put(owned, key, Map.keys(kept))}
+
+      _no_state, acc ->
+        acc
     end)
   end
 

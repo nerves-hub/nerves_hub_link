@@ -170,7 +170,7 @@ The device's network interfaces are reported without any code of your own. Each 
 }
 ```
 
-Each one reports `bytes_received_total` and `bytes_sent_total`, its traffic since the device booted, so NervesHub can chart how much data each interface uses: the cellular modem, say, against the Ethernet port. They are totals rather than amounts per interval, so a reading NervesHub never got loses nothing. They are read from `/sys/class/net` every `sources_interval_seconds`, and sent only while the extension is attached and only when they've changed. A day spent offline doesn't fill the readings buffer your own components share.
+Each one reports `bytes_received_total` and `bytes_sent_total`, its traffic since the device booted, so NervesHub can chart how much data each interface uses: the cellular modem, say, against the Ethernet port. They are totals rather than amounts per interval, so a reading NervesHub never got loses nothing. They are read from `/sys/class/net` every `sources_interval_seconds`, and sent only while the device is connected with the extension attached, and only when they've changed. A day spent offline doesn't fill the readings buffer your own components share.
 
 This is `NervesHubLink.Extensions.Components.NetworkInterfaces`, the default **source**: a part of the set NervesHubLink looks up for itself, rather than one your application describes. A source's components are kept apart from your application's, so `set_components/1` and your client's answer leave them alone, and they are sent together. Sources are asked again whenever NervesHub asks for the set.
 

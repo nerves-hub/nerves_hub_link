@@ -1334,6 +1334,109 @@ defmodule NervesHubLink.Extensions.ComponentsTest do
       assert [%{"serial" => "wlan0"}] = Components.components()
     end
 
+    test "readings aren't taken while the connection is down, though the extension stays attached" do
+      start_sources()
+      attach()
+      sync()
+
+      assert_receive {:pushed, "extensions", "components:snapshot", _payload}
+      assert_receive {:pushed, "extensions", "components:readings", _payload}
+
+      # A dropped connection doesn't detach extensions.
+      :ok = SocketStub.set_connected(false)
+
+      Source.will(
+        components: [@wlan0],
+        readings: [{"net", "wlan0", %{bytes_received_total: 20}}]
+      )
+
+      :ok = Sources.refresh(1_000)
+      assert :sys.get_state(Store).held == 0
+
+      # Everything is sent again once it can be, changed or not.
+      :ok = SocketStub.set_connected(true)
+      :ok = Sources.refresh(1_000)
+
+      assert_receive {:pushed, "extensions", "components:readings",
+                      %{"reports" => [%{"metrics" => %{"bytes_received_total" => 20}}]}}
+    end
+
+    test "the source's state is merged with what the application reports" do
+      start_sources()
+      :ok = Sources.refresh(1_000)
+
+      :ok = Components.report_state("net", "wlan0", :registration, :home)
+
+      Source.will(components: [%{@wlan0 | state: %{"operstate" => "dormant"}}])
+      :ok = Sources.refresh(1_000)
+
+      assert [%{"state" => %{"operstate" => "dormant", "registration" => "home"}}] =
+               Components.components()
+
+      # A name the source stops giving is taken out; the application's stays.
+      Source.will(components: [%{@wlan0 | state: %{}}])
+      :ok = Sources.refresh(1_000)
+
+      assert [%{"state" => %{"registration" => "home"}}] = Components.components()
+    end
+
+    test "a source's states are left out past the limit, rather than the snapshot refused" do
+      start_sources()
+      :ok = Sources.refresh(1_000)
+
+      for n <- 1..7, do: :ok = Components.report_state("net", "wlan0", "app_#{n}", "on")
+
+      Source.will(components: [%{@wlan0 | state: %{"operstate" => "up", "mac_address" => "x"}}])
+
+      log = capture_log(fn -> :ok = Sources.refresh(1_000) end)
+
+      assert [%{"state" => state}] = Components.components()
+      assert map_size(state) == 8
+      assert state["operstate"] == "up"
+      assert log =~ "net wlan0 has 8 states; left out mac_address from its source"
+    end
+
+    test "a source's components can't crowd out the application's" do
+      Source.will(
+        components: for(n <- 1..10, do: %{@eth0 | serial: "eth#{n}", name: "eth#{n}"}),
+        readings: []
+      )
+
+      start_sources()
+      :ok = Sources.refresh(1_000)
+
+      app =
+        for n <- 1..499 do
+          %{namespace: "custom", vendor: "myapp", model: "probe", serial: "probe-#{n}"}
+        end
+
+      {result, log} =
+        with_log(fn ->
+          :ok = Components.set_components(app)
+          Components.put_component(@probe)
+        end)
+
+      assert result == :ok
+      components = Components.components()
+      assert length(components) == 500
+      refute Enum.any?(components, &(&1["namespace"] == "net"))
+      assert log =~ "left out 10 from sources"
+    end
+
+    test "readings a source gets wrong are logged" do
+      Source.will(components: [@wlan0], readings: [{"net", "wlan0", %{"Bytes" => 1}}])
+      start_sources()
+      attach()
+      sync()
+
+      assert_receive {:pushed, "extensions", "components:snapshot", _payload}
+
+      log = capture_log(fn -> :ok = Sources.refresh(1_000) end)
+
+      assert log =~
+               "left out readings from #{inspect(Source)} for net wlan0: no readings to report"
+    end
+
     test "a module that isn't a source is logged and left out" do
       log = capture_log(fn -> start_sources([{String, []}, {Source, []}]) end)
 
