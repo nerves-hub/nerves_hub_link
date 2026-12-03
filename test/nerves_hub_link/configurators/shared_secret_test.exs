@@ -84,8 +84,8 @@ defmodule NervesHubLink.Configurator.SharedSecretTest do
       refute SharedSecret.available?(%Config{shared_secret: [product_key: "nhp_test"]})
     end
 
-    # What `System.get_env/1` gives a config that reads them from an unset or
-    # empty environment variable when the firmware is built.
+    # `System.get_env/1` gives these for an unset or empty variable read at
+    # firmware build time.
     test "is false with empty or missing values" do
       refute SharedSecret.available?(%Config{
                shared_secret: [product_key: "", product_secret: ""]

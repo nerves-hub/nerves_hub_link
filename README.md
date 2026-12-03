@@ -180,7 +180,7 @@ config :nerves_hub_link,
   ]
 ```
 
-A `configurator` that is set is always used. See `NervesHubLink.Configurator` for the details, and for making a custom configurator say whether it is available.
+A `configurator` that is set is always used. See `NervesHubLink.Configurator` for details, including how a custom configurator reports whether it is available.
 
 #### Additional notes
 

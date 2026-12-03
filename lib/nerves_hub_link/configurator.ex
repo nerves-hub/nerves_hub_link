@@ -36,10 +36,10 @@ defmodule NervesHubLink.Configurator do
           NervesHubLink.Configurator.SharedSecret
         ]
 
-  A configurator isn't available when its module isn't loaded, which is the
-  case for `NervesHubLink.Configurator.NervesKey` and
-  `NervesHubLink.Configurator.TPM` when the `nerves_key` or `tpm` dependency
-  isn't in the project, or when its `c:available?/1` returns `false`.
+  A configurator is available when its module is loaded and its
+  `c:available?/1`, if it has one, returns `true`.
+  `NervesHubLink.Configurator.NervesKey` and `NervesHubLink.Configurator.TPM`
+  are only loaded when the `nerves_key` or `tpm` dependency is in the project.
   `NervesHubLink.Configurator.SharedSecret` is available when a shared secret
   key and secret are configured.
 
@@ -55,8 +55,7 @@ defmodule NervesHubLink.Configurator do
 
   When none of them is available, the last one in the order that is loaded is
   used anyway, so that the error it fails with says what is missing. With the
-  default order that is `NervesHubLink.Configurator.SharedSecret`, as it always
-  has been.
+  default order that is `NervesHubLink.Configurator.SharedSecret`.
 
   The configurator chosen, and why, is logged when the connection is
   configured. It is logged as a warning when the default order had more than
@@ -236,7 +235,8 @@ defmodule NervesHubLink.Configurator do
     case order |> Enum.reverse() |> Enum.find(&Code.ensure_loaded?/1) do
       nil ->
         raise ArgumentError,
-              "none of the configurators in :configurator_order is loaded: #{inspect(order)}"
+              "none of the configurators in :configurator_order is loaded: #{inspect(order)}. " <>
+                "Check the module names, and that their dependencies are in the project"
 
       configurator ->
         configurator

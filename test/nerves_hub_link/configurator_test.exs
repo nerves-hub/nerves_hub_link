@@ -111,7 +111,7 @@ defmodule NervesHubLink.ConfiguratorTest do
     # The test environment has both the nerves_key and tpm dependencies, and
     # no shared secret configured.
 
-    test "is the NervesKey by default when its dependency is present, as it always was" do
+    test "is the NervesKey by default when its dependency is present" do
       assert Configurator.fetch_configurator() == Configurator.NervesKey
     end
 
