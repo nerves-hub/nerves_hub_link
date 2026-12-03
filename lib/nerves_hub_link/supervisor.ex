@@ -102,9 +102,15 @@ defmodule NervesHubLink.Supervisor do
     end
   end
 
+  # The sources start with the store, after it: what they find goes into it.
   defp components_store() do
     if Components in Extensions.configured_modules() do
-      [{Components.Store, max_readings: Components.Config.max_readings()}]
+      store = {Components.Store, max_readings: Components.Config.max_readings()}
+
+      case Components.Config.sources() do
+        [] -> [store]
+        sources -> [store, {Components.Sources, sources: sources}]
+      end
     else
       []
     end

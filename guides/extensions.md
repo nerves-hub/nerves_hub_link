@@ -41,7 +41,7 @@ Enabling it here only makes the extension available. Like every extension, it se
 
 ### Telling NervesHub what the device has
 
-NervesHubLink can't discover your components, because only your application knows what is on its buses and radios. Your application describes them in one of two ways: it answers when NervesHub asks, from your `NervesHubLink.Client` (see [Answering NervesHub from your client](#answering-nerveshub-from-your-client)), or it tells the extension whenever they change:
+NervesHubLink reports the device's [network interfaces](#network-interfaces) for you, but it can't discover the rest of your components, because only your application knows what is on its buses and radios. Your application describes them in one of two ways: it answers when NervesHub asks, from your `NervesHubLink.Client` (see [Answering NervesHub from your client](#answering-nerveshub-from-your-client)), or it tells the extension whenever they change:
 
 ```elixir
 NervesHubLink.Extensions.Components.set_components([
@@ -150,6 +150,53 @@ config :nerves_hub_link,
 ```
 
 Whatever answers runs in a process of its own, so a slow check holds up nothing but the answer. One that raises, exits or takes longer than `refresh_timeout_seconds` is logged, and the device answers with the set as it stands.
+
+### Network interfaces
+
+The device's network interfaces are reported without any code of your own. Each interface but `lo` is a component in the `net` namespace, named after the interface, with the kernel driver as its `vendor` and the kind of link as its `model`:
+
+```json
+{
+  "namespace": "net",
+  "vendor": "brcmfmac",
+  "model": "wifi",
+  "serial": "wlan0",
+  "name": "wlan0",
+  "state": {
+    "operstate": "up",
+    "mac_address": "b8:27:eb:65:43:21",
+    "ipv4_address": "192.168.1.23"
+  }
+}
+```
+
+Each one reports `bytes_received_total` and `bytes_sent_total`, its traffic since the device booted, so NervesHub can chart how much data each interface uses: the cellular modem, say, against the Ethernet port. They are totals rather than amounts per interval, so a reading NervesHub never got loses nothing. They are read from `/sys/class/net` every `sources_interval_seconds`, and sent only while the extension is attached and only when they've changed. A day spent offline doesn't fill the readings buffer your own components share.
+
+This is `NervesHubLink.Extensions.Components.NetworkInterfaces`, the default **source**: a part of the set NervesHubLink looks up for itself, rather than one your application describes. A source's components are kept apart from your application's, so `set_components/1` and your client's answer leave them alone, and they are sent together. Sources are asked again whenever NervesHub asks for the set.
+
+To change what is reported:
+
+```elixir
+config :nerves_hub_link,
+  components: [
+    # Leave out more than lo. The default is [NetworkInterfaces].
+    sources: [{NervesHubLink.Extensions.Components.NetworkInterfaces, ignore: ["lo", "usb0"]}],
+    # How often sources are asked.
+    sources_interval_seconds: 60
+  ]
+```
+
+`sources: []` reports no network interfaces, and a module of your own implementing `NervesHubLink.Extensions.Components.Source` replaces them. To describe one interface better than the default can, give your application's set a component with the same `namespace` and `serial`. Yours is sent in its place, and the interface's readings and state still go with it:
+
+```elixir
+NervesHubLink.Extensions.Components.put_component(%{
+  namespace: "net",
+  serial: "wwan0",
+  vendor: "quectel",
+  model: "EC25",
+  name: "Cellular modem"
+})
+```
 
 ### What is checked on the device
 

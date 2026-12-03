@@ -42,6 +42,37 @@ defmodule NervesHubLink.Extensions.ComponentsTest.Client do
   def components_sync(opts), do: Refresher.answer({:client, opts})
 end
 
+defmodule NervesHubLink.Extensions.ComponentsTest.Source do
+  @moduledoc false
+  @behaviour NervesHubLink.Extensions.Components.Source
+
+  # Answers with whatever the test last said with `will/2`, for the source
+  # configured with that `id`.
+  @impl NervesHubLink.Extensions.Components.Source
+  def components(opts), do: answer(opts, :components)
+
+  @impl NervesHubLink.Extensions.Components.Source
+  def readings(opts), do: answer(opts, :readings)
+
+  @spec will(atom(), keyword()) :: :ok
+  def will(id \\ :source, answers) do
+    sources = Application.get_env(:nerves_hub_link, :test_components_sources, %{})
+    Application.put_env(:nerves_hub_link, :test_components_sources, Map.put(sources, id, answers))
+  end
+
+  defp answer(opts, callback) do
+    answers =
+      :nerves_hub_link
+      |> Application.get_env(:test_components_sources, %{})
+      |> Map.get(Keyword.get(opts, :id, :source), [])
+
+    case Keyword.get(answers, callback, []) do
+      fun when is_function(fun, 0) -> fun.()
+      answer -> answer
+    end
+  end
+end
+
 defmodule NervesHubLink.Extensions.ComponentsTest.DefaultClient do
   @moduledoc false
   use NervesHubLink.Client
@@ -56,10 +87,14 @@ defmodule NervesHubLink.Extensions.ComponentsTest do
   alias NervesHubLink.Extensions
   alias NervesHubLink.Extensions.Components
   alias NervesHubLink.Extensions.Components.Component
+  alias NervesHubLink.Extensions.Components.Config
+  alias NervesHubLink.Extensions.Components.NetworkInterfaces
+  alias NervesHubLink.Extensions.Components.Sources
   alias NervesHubLink.Extensions.Components.Store
   alias NervesHubLink.Extensions.ComponentsTest.Client
   alias NervesHubLink.Extensions.ComponentsTest.DefaultClient
   alias NervesHubLink.Extensions.ComponentsTest.Refresher
+  alias NervesHubLink.Extensions.ComponentsTest.Source
   alias NervesHubLink.Support.SocketStub
 
   doctest Component
@@ -89,6 +124,17 @@ defmodule NervesHubLink.Extensions.ComponentsTest do
     serial: "34028-23669-20938-46346-33746-07431-56821-14553",
     name: "Office lock"
   }
+
+  @wlan0 %{
+    namespace: "net",
+    vendor: "brcmfmac",
+    model: "wifi",
+    serial: "wlan0",
+    name: "wlan0",
+    state: %{"operstate" => "up"}
+  }
+
+  @eth0 %{namespace: "net", vendor: "bcmgenet", model: "ethernet", serial: "eth0", name: "eth0"}
 
   # The contract's delays, scaled down so a test needn't wait five seconds for
   # a snapshot. What is tested is the order things go out in, not the clock.
@@ -1110,6 +1156,193 @@ defmodule NervesHubLink.Extensions.ComponentsTest do
     end
   end
 
+  describe "sources" do
+    setup do
+      on_exit(fn -> Application.delete_env(:nerves_hub_link, :test_components_sources) end)
+
+      Source.will(
+        components: [@wlan0],
+        readings: [{"net", "wlan0", %{bytes_received_total: 10}}]
+      )
+
+      :ok
+    end
+
+    test "network interfaces are the default" do
+      assert Config.sources() == [{NetworkInterfaces, []}]
+    end
+
+    @tag components: [sources: []]
+    test "an empty list has none" do
+      assert Config.sources() == []
+    end
+
+    @tag components: [
+           sources: [{NetworkInterfaces, ignore: ["lo", "usb0"]}, Source, "NetworkInterfaces"]
+         ]
+    test "are modules or {module, opts}" do
+      log =
+        capture_log(fn ->
+          assert Config.sources() == [{NetworkInterfaces, ignore: ["lo", "usb0"]}, {Source, []}]
+        end)
+
+      assert log =~ ~s(ignoring source "NetworkInterfaces")
+    end
+
+    test "a source's components are sent with the application's" do
+      start_sources()
+      :ok = Components.set_components([@probe])
+      attach()
+
+      sync()
+
+      assert_receive {:pushed, "extensions", "components:snapshot", %{"components" => components}}
+      {:ok, probe} = Component.new(@probe)
+
+      assert components == [
+               %{
+                 "namespace" => "net",
+                 "vendor" => "brcmfmac",
+                 "model" => "wifi",
+                 "serial" => "wlan0",
+                 "name" => "wlan0",
+                 "state" => %{"operstate" => "up"}
+               },
+               probe
+             ]
+    end
+
+    test "the application's set leaves a source's components alone" do
+      start_sources()
+
+      :ok = Components.set_components([@probe])
+      :ok = Components.set_components([])
+      :ok = Components.delete_component("net", "wlan0")
+
+      assert [%{"serial" => "wlan0", "state" => %{"operstate" => "up"}}] = Components.components()
+    end
+
+    test "the application's description of a component is sent, with the source's readings and state" do
+      start_sources()
+
+      :ok =
+        Components.put_component(%{
+          namespace: "net",
+          serial: "wlan0",
+          vendor: "infineon",
+          model: "cyw43455",
+          name: "Wi-Fi"
+        })
+
+      attach()
+      sync()
+
+      assert_receive {:pushed, "extensions", "components:snapshot", %{"components" => [wlan0]}}
+
+      assert wlan0 == %{
+               "namespace" => "net",
+               "serial" => "wlan0",
+               "vendor" => "infineon",
+               "model" => "cyw43455",
+               "name" => "Wi-Fi",
+               "state" => %{"operstate" => "up"}
+             }
+
+      assert_receive {:pushed, "extensions", "components:readings",
+                      %{"reports" => [%{"serial" => "wlan0"}]}}
+    end
+
+    test "a component a source stops listing leaves the set" do
+      start_sources()
+      attach()
+      sync()
+
+      assert_receive {:pushed, "extensions", "components:snapshot",
+                      %{"components" => [%{"serial" => "wlan0"}]}}
+
+      Source.will(components: [], readings: [])
+      :ok = Sources.refresh(1_000)
+
+      assert_receive {:pushed, "extensions", "components:snapshot", %{"components" => []}}
+    end
+
+    test "are asked again before a sync is answered" do
+      start_sources()
+      attach()
+
+      Source.will(components: [@wlan0, @eth0])
+      sync()
+
+      assert_receive {:pushed, "extensions", "components:snapshot", %{"components" => components}}
+      assert Enum.map(components, & &1["serial"]) == ["eth0", "wlan0"]
+    end
+
+    test "readings are sent while attached, and only when they change" do
+      start_sources()
+
+      # Asked at start, while detached: nothing is held to send later.
+      :ok = Sources.refresh(1_000)
+      assert :sys.get_state(Store).held == 0
+
+      attach()
+      sync()
+
+      assert_receive {:pushed, "extensions", "components:snapshot", _payload}
+
+      assert_receive {:pushed, "extensions", "components:readings",
+                      %{"reports" => [%{"metrics" => %{"bytes_received_total" => 10}}]}}
+
+      :ok = Sources.refresh(1_000)
+
+      refute_receive {:pushed, "extensions", "components:readings", _payload},
+                     @readings_interval_ms * 4
+
+      Source.will(
+        components: [@wlan0],
+        readings: [{"net", "wlan0", %{bytes_received_total: 20}}]
+      )
+
+      :ok = Sources.refresh(1_000)
+
+      assert_receive {:pushed, "extensions", "components:readings",
+                      %{"reports" => [%{"metrics" => %{"bytes_received_total" => 20}}]}}
+    end
+
+    test "one that raises costs its own components and no other source's" do
+      Source.will(:broken, components: fn -> raise "no sysfs here" end)
+
+      log =
+        capture_log(fn ->
+          start_sources([{Source, id: :broken}, {Source, []}])
+          :ok = Sources.refresh(1_000)
+        end)
+
+      assert log =~ "#{inspect(Source)}.components/1 raised: no sysfs here"
+      assert [%{"serial" => "wlan0"}] = Components.components()
+    end
+
+    test "a component a source gets wrong is logged and left out" do
+      Source.will(components: [@wlan0, %{namespace: "net", vendor: "virtual"}])
+
+      log =
+        capture_log(fn ->
+          start_sources()
+          :ok = Sources.refresh(1_000)
+        end)
+
+      assert log =~ "left out a component from #{inspect(Source)}: model is missing"
+      assert [%{"serial" => "wlan0"}] = Components.components()
+    end
+
+    test "a module that isn't a source is logged and left out" do
+      log = capture_log(fn -> start_sources([{String, []}, {Source, []}]) end)
+
+      assert log =~ "ignoring source String"
+      :ok = Sources.refresh(1_000)
+      assert [%{"serial" => "wlan0"}] = Components.components()
+    end
+  end
+
   describe "without the store running" do
     test "nothing is recorded, and nothing raises" do
       :ok = stop_supervised(Store)
@@ -1154,6 +1387,12 @@ defmodule NervesHubLink.Extensions.ComponentsTest do
     assert_receive {:pushed, "extensions", "components:snapshot", %{"components" => sent}}
     assert length(sent) == length(components)
 
+    :ok
+  end
+
+  # Asked by the test with `Sources.refresh/1`, not on a timer.
+  defp start_sources(sources \\ [{Source, []}]) do
+    _ = start_supervised!({Sources, sources: sources, interval_ms: :timer.minutes(10)})
     :ok
   end
 
