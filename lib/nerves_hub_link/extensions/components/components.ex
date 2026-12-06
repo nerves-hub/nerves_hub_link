@@ -149,12 +149,43 @@ defmodule NervesHubLink.Extensions.Components do
   The client can be swapped for a module or an MFA with `refresher`; see
   `NervesHubLink.Extensions.Components.Refresher`.
 
+  ## Updating components
+
+  A deployment release can carry an artifact for a component model alongside
+  the device's firmware, such as a power controller's firmware or a
+  container's image. NervesHub sends the device the list its release carries,
+  and the device installs them on its components itself, in the order that
+  suits it.
+
+  NervesHubLink hands what is left to do to the device's installer: its
+  `NervesHubLink.Client`, through
+  `c:NervesHubLink.Client.components_target_versions/1`, unless `installer`
+  names another. Each `NervesHubLink.Extensions.Components.Update` names the
+  components that still need it, leaving out those already reporting its
+  version. The installer reports how each one goes with
+  `report_update_status/4`, and once one is installed, puts its new version
+  in the component's `versions` so the next snapshot confirms it.
+
+  NervesHubLink keeps the books. It sends the latest status of each
+  component when NervesHub sends the list again, keeps progress within what
+  NervesHub accepts, and reports a component `failed` with `cancelled` when
+  its artifact leaves the list, or the device starts updating its own
+  firmware, before it started installing. `request_target_versions/0` asks
+  for the list again with fresh download URLs.
+
+  The default client returns `:unsupported`, and every component the list
+  names is reported `not_applicable`. See
+  `NervesHubLink.Extensions.Components.Installer` for what an installer has
+  to do.
+
   ## Configuration
 
       config :nerves_hub_link,
         components: [
           # The client by default; or a module, or {module, function, args}.
           refresher: MyApp.ComponentRefresher,
+          # The same, for the updates a release wants on the components.
+          installer: MyApp.ComponentUpdater,
           refresh_timeout_seconds: 30,
           # How many readings to hold while they can't be sent.
           max_readings: 600
@@ -177,6 +208,8 @@ defmodule NervesHubLink.Extensions.Components do
   alias NervesHubLink.Extensions.Components.Reading
   alias NervesHubLink.Extensions.Components.StateChange
   alias NervesHubLink.Extensions.Components.Store
+  alias NervesHubLink.Extensions.Components.Update
+  alias NervesHubLink.Extensions.Components.Updates
 
   require Logger
 
@@ -337,6 +370,130 @@ defmodule NervesHubLink.Extensions.Components do
     end
   end
 
+  @typedoc """
+  Where a component's update stands, as `report_update_status/4` takes it.
+
+    * `:queued` - accepted, and waiting for others ahead of it.
+    * `:waiting` - can't start until the component can be reached: a sleeping
+      Zigbee node, a container whose daemon is down. Say why in `:detail`.
+    * `:downloading` - fetching the artifact. `:progress` is 0 to 100.
+    * `:installing` - the component is taking it. `:progress` is 0 to 100
+      where the device can tell.
+    * `:installed` - the device has done its part. The component's version,
+      in its next snapshot, says whether it took.
+    * `:retrying` - a try failed and the device will try again. Give
+      `:reason` and `:attempt`.
+    * `:failed` - it didn't happen, and the device has given up on this
+      `update_id`. Give `:reason`, and `:detail` for a person.
+  """
+  @type update_status() ::
+          :queued | :waiting | :downloading | :installing | :installed | :retrying | :failed
+
+  @typedoc """
+  Why a `:retrying` or `:failed` happened.
+
+    * `:not_applicable` - the component isn't the model named, or the device
+      can't install the format or platform. Never retried.
+    * `:download_failed` - the artifact couldn't be fetched.
+    * `:checksum_mismatch` - the file didn't match `sha256`, or a pulled image
+      didn't match its digest.
+    * `:rejected` - the component refused it: a bootloader that checked the
+      image, a node that turned the OTA down.
+    * `:install_failed` - writing or loading it went wrong.
+    * `:rolled_back` - it installed, then didn't come up, and the device went
+      back. A container that failed its health check.
+    * `:unreachable` - the component stopped answering and the device gave up.
+    * `:cancelled` - no longer wanted before the component started installing
+      it. NervesHubLink reports this itself.
+    * `:interrupted` - the device restarted part way, and the update can't
+      carry on.
+    * `:other` - anything else. Say what in `:detail`.
+  """
+  @type update_reason() ::
+          :not_applicable
+          | :download_failed
+          | :checksum_mismatch
+          | :rejected
+          | :install_failed
+          | :rolled_back
+          | :unreachable
+          | :cancelled
+          | :interrupted
+          | :other
+
+  @doc """
+  Report where a component's update stands.
+
+      report_update_status(update.update_id, serial, :downloading, progress: 40)
+      report_update_status(update.update_id, serial, :retrying, reason: :download_failed, attempt: 2)
+      report_update_status(update.update_id, serial, :failed, reason: :rolled_back, detail: "health check failed after 90 s")
+
+  `update_id` and `serial` are one of the updates the installer was given and
+  one of its `serials`. Each status is sent straight away, except progress
+  (`:queued`, `:waiting`, `:downloading` and `:installing`), which goes at
+  most once a second per component, the latest replacing any not yet sent.
+  The last status of each component is never dropped: while the device is
+  offline it is kept, and sent when NervesHub sends the list again on join.
+
+  Report `:installing` before writing anything to the component, and don't
+  install when it returns `{:error, :cancelled}`. See
+  `NervesHubLink.Extensions.Components.Installer`.
+
+  ## Options
+
+    * `:progress` - 0 to 100.
+    * `:attempt` - which try this is, from 1.
+    * `:reason` - required with `:retrying` and `:failed`. See
+      `t:update_reason/0`.
+    * `:detail` - shown beside the status. At most 255 characters.
+
+  ## Errors
+
+    * a string - the report isn't one NervesHub would accept, and says why.
+    * `:unknown_update` - the update_id isn't in the list NervesHub last sent,
+      or the serial isn't one of its components.
+    * `:cancelled` - the update was cancelled for this component: it left the
+      list, or the device started a firmware update, before it started
+      installing.
+    * `:finished` - the component already reported `:installed` or `:failed`
+      for this update_id.
+    * `:not_running` - the extension isn't configured, or NervesHubLink hasn't
+      started yet.
+  """
+  @spec report_update_status(String.t(), String.t(), update_status(), keyword()) ::
+          :ok
+          | {:error, String.t() | :unknown_update | :cancelled | :finished | :not_running}
+  def report_update_status(update_id, serial, status, opts \\ []),
+    do: Updates.report(update_id, serial, status, opts)
+
+  @doc """
+  The latest copy of an update NervesHub has sent, with its newest `url`.
+
+  For an installer part way through a long job, such as one waiting for a
+  sleeping node, to pick up a `url` that has been renewed since it started.
+  """
+  @spec update(String.t()) :: {:ok, Update.t()} | {:error, :unknown_update | :not_running}
+  def update(update_id), do: Updates.update(update_id)
+
+  @doc """
+  Ask NervesHub to send the list of updates again, with fresh URLs.
+
+  For a device that needs an artifact after its `expires_at`, such as a
+  sleeping node that woke up a day later. NervesHub answers at most one a
+  minute and ignores the rest.
+
+  Returns `{:error, :detached}` when the extension isn't attached.
+  """
+  @spec request_target_versions() :: :ok | {:error, term()}
+  def request_target_versions() do
+    case push("request_target_versions", %{}) do
+      {:ok, _ref} -> :ok
+      {:error, _reason} = error -> error
+    end
+  catch
+    :exit, reason -> {:error, {:exit, reason}}
+  end
+
   @impl GenServer
   def init(_opts) do
     # So `terminate/2` runs when the extension is detached, and can stop a
@@ -364,9 +521,24 @@ defmodule NervesHubLink.Extensions.Components do
     {:noreply, start_refresh(state, refresh?(payload))}
   end
 
+  def handle_event("target_versions", payload, state) do
+    case payload do
+      %{"artifacts" => artifacts} ->
+        Updates.target_versions(artifacts)
+
+      other ->
+        Logger.warning(
+          "[#{inspect(__MODULE__)}] ignoring target_versions without artifacts: " <>
+            inspect(other, limit: 5)
+        )
+    end
+
+    {:noreply, state}
+  end
+
   def handle_event(event, _payload, state) do
-    # Only `sync` is sent to the device, so anything else is a NervesHub that
-    # knows something this device does not.
+    # NervesHub sends `sync` and `target_versions`, so anything else is a
+    # NervesHub that knows something this device does not.
     Logger.debug("[#{inspect(__MODULE__)}] ignoring unknown event: #{inspect(event)}")
 
     {:noreply, state}

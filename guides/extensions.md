@@ -4,7 +4,7 @@ Extensions are pieces of non-critical functionality going over the NervesHub Web
 
 There are seven extensions currently:
 
-- [**Components**](#components) reports what the device is connected to, such as microcontrollers, Zigbee and Z-Wave nodes and USB peripherals, with what they measure and the state they're in.
+- [**Components**](#components) reports what the device is connected to, such as microcontrollers, Zigbee and Z-Wave nodes and USB peripherals, with what they measure and the state they're in, and installs the updates a release carries for them.
 - [**Error Reports**](#error-reports) sends the device's exceptions and crashes to NervesHub, where they are grouped into issues you can resolve.
 - [**Geo**](#geo) provides hooks to send a device's GeoIP information.
 - [**Health**](#health) reports device metrics, alarms, metadata and similar.
@@ -18,7 +18,7 @@ Which extensions a device offers is decided when it connects. The server names t
 
 ## Components
 
-The Components extension reports the things your device is connected to: a microcontroller on a UART, Zigbee and Z-Wave nodes paired to its radio, a USB peripheral. NervesHub calls each of these a component. It lists them on the device's Components tab, groups them by model on the product's Components page, and marks one Missing when the device can't reach it or stops listing it.
+The Components extension reports the things your device is connected to: a microcontroller on a UART, Zigbee and Z-Wave nodes paired to its radio, a USB peripheral. NervesHub calls each of these a component. It lists them on the device's Components tab, groups them by model on the product's Components page, and marks one Missing when the device can't reach it or stops listing it. A deployment release can update what they hold, such as a microcontroller's firmware or a container's image, and the device installs it.
 
 It is off by default. To turn it on, name it in `extension_modules`:
 
@@ -150,6 +150,49 @@ config :nerves_hub_link,
 ```
 
 Whatever answers runs in a process of its own, so a slow check holds up nothing but the answer. One that raises, exits or takes longer than `refresh_timeout_seconds` is logged, and the device answers with the set as it stands.
+
+### Updating components
+
+A deployment release can carry an artifact for a component model alongside the device's firmware: a power controller's firmware, a Zigbee node's OTA image, a container's image. NervesHub sends the device the list its release carries when it joins, when its group gets a release that keeps the firmware, and when a person retries a component from the web UI. The device installs them itself, in the order that suits it, and reports how each component goes.
+
+NervesHubLink hands what is left to do to `components_target_versions/1` on your client. Each `NervesHubLink.Extensions.Components.Update` is one artifact, with the components on this device that still need it in `serials`: of its model, and not already reporting its version.
+
+```elixir
+defmodule MyApp.NervesHubLinkClient do
+  use NervesHubLink.Client
+
+  @impl NervesHubLink.Client
+  def components_target_versions(updates) do
+    # The whole list each time: carry on with what is already running, start
+    # what is new, and stop what has gone.
+    MyApp.ComponentUpdater.run(updates)
+  end
+end
+```
+
+Return `:ok`, or `:unsupported` for a device that can't install anything, which is what the default returns: every component the list names is then reported `not_applicable`.
+
+The installer reports each component as it moves on, from `:queued` through `:downloading` and `:installing` to `:installed`, or `:retrying` and finally `:failed`:
+
+```elixir
+alias NervesHubLink.Extensions.Components
+
+with :ok <- Components.report_update_status(update.update_id, serial, :installing) do
+  :ok = MyApp.Zigbee.flash(serial, path)
+  Components.report_update_status(update.update_id, serial, :installed)
+
+  # The node now reports the new firmware: send it in the next snapshot.
+  Components.put_component(MyApp.Zigbee.to_component(serial))
+end
+```
+
+Report `:installing` before writing anything to a component, and don't install when it returns `{:error, :cancelled}`. NervesHubLink cancels a component that hasn't started installing when its artifact leaves the list, or when the device starts updating its own firmware, and reports it `failed` with `cancelled` itself. One already installing finishes.
+
+Once a component is installed, put its new version in its `versions`. NervesHub counts the update done when the next snapshot reports it.
+
+The device retries, not NervesHub: report each failure it will try again as `:retrying` with a `reason:` and `attempt:`, and wait longer between tries. Once it gives up, report `:failed`, and that `update_id` is finished for that component. A URL that has expired before a component could take it, such as a sleeping node that wakes a day later, is renewed with `Components.request_target_versions/0`.
+
+To install from somewhere other than the client, set `installer` to a module implementing `NervesHubLink.Extensions.Components.Installer`, or to an MFA, which is called with the updates appended to its arguments. `NervesHubLink.Extensions.Components.Installer` has the rest of what an installer has to do.
 
 ### What is checked on the device
 

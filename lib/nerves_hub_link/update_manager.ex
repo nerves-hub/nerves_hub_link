@@ -18,6 +18,7 @@ defmodule NervesHubLink.UpdateManager do
 
   alias NervesHubLink.Alarms
   alias NervesHubLink.Client
+  alias NervesHubLink.Extensions.Components.Updates, as: ComponentUpdates
   alias NervesHubLink.FwupConfig
   alias NervesHubLink.Message.UpdateInfo
   alias NervesHubLink.Socket
@@ -261,6 +262,10 @@ defmodule NervesHubLink.UpdateManager do
     case Client.update_available(update_info) do
       :apply ->
         Logger.info("[NervesHubLink:UpdateManager] Starting firmware update")
+
+        # Component updates that haven't started installing stop for the
+        # firmware, as the components contract asks.
+        ComponentUpdates.firmware_update_started()
 
         {:ok, updater_pid} =
           state.updater.start_update(update_info, state.fwup_config, fwup_public_keys)
