@@ -429,12 +429,12 @@ defmodule NervesHubLink.Extensions.Components.Updates do
     kind, reason -> warn_installer(Config.installer(), "#{kind}: #{inspect(reason)}")
   end
 
-  defp call_installer(:client, updates), do: Client.components_target_versions(updates)
+  defp call_installer(:client, updates), do: Client.components_updates_available(updates)
 
   defp call_installer({module, function, args}, updates),
     do: apply(module, function, args ++ [updates])
 
-  defp call_installer(module, updates), do: module.target_versions(updates)
+  defp call_installer(module, updates), do: module.updates_available(updates)
 
   defp not_applicable(updates) do
     for update <- updates, serial <- update.serials do

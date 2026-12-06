@@ -16,13 +16,13 @@ defmodule NervesHubLink.Extensions.Components.Installer do
   ## Choosing the installer
 
   By default the installer is your `NervesHubLink.Client`, and
-  `c:NervesHubLink.Client.components_target_versions/1` is called:
+  `c:NervesHubLink.Client.components_updates_available/1` is called:
 
       defmodule MyApp.NervesHubLinkClient do
         use NervesHubLink.Client
 
         @impl NervesHubLink.Client
-        def components_target_versions(updates) do
+        def components_updates_available(updates) do
           MyApp.ComponentUpdater.run(updates)
         end
       end
@@ -107,5 +107,5 @@ defmodule NervesHubLink.Extensions.Components.Installer do
   Return `:ok`, or `:unsupported` for a device that can't install anything,
   and every component named is reported `failed` with `not_applicable`.
   """
-  @callback target_versions(updates :: [Update.t()]) :: :ok | :unsupported
+  @callback updates_available(updates :: [Update.t()]) :: :ok | :unsupported
 end
