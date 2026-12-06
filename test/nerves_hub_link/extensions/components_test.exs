@@ -362,6 +362,14 @@ defmodule NervesHubLink.Extensions.ComponentsTest do
       assert log =~ "dropped a state"
     end
 
+    test "leaves out a state none of whose entries could be sent, rather than sending none" do
+      {result, log} = with_log(fn -> Component.new(Map.put(@lock, :state, %{door: 5})) end)
+
+      assert {:ok, entry} = result
+      refute Map.has_key?(entry, "state")
+      assert log =~ "dropped a state"
+    end
+
     test "keeps at most 8 states, the first by name" do
       state =
         Map.new(
@@ -1054,6 +1062,20 @@ defmodule NervesHubLink.Extensions.ComponentsTest do
                       %{"components" => [_probe, lock]}}
 
       assert lock["state"] == %{"lock" => "locked"}
+    end
+
+    test "survives a component given a state with nothing that could be sent" do
+      :ok = Components.report_state("zwave", @lock.serial, :lock, :jammed)
+
+      with_log(fn ->
+        lock = Map.merge(@lock, %{name: "Front door lock", state: %{door: 5}})
+        :ok = Components.set_components([@probe, lock])
+      end)
+
+      assert_receive {:pushed, "extensions", "components:snapshot",
+                      %{"components" => [_probe, lock]}}
+
+      assert lock["state"] == %{"lock" => "jammed"}
     end
 
     test "is left out of the snapshot for a component nothing has said it of" do
