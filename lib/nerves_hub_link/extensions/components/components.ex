@@ -28,8 +28,10 @@ defmodule NervesHubLink.Extensions.Components do
 
   ## Telling NervesHub what the device has
 
-  NervesHubLink can't find your components: your application knows what is on
-  its buses and radios. It can answer when NervesHub asks, from its
+  NervesHubLink reports the device's network interfaces for you (see
+  [Network interfaces](#module-network-interfaces)), but it can't find the rest
+  of your components: your application knows what is on its buses and
+  radios. It can answer when NervesHub asks, from its
   `NervesHubLink.Client` (see [Answering NervesHub](#module-answering-nerveshub)),
   or tell this extension whenever they change:
 
@@ -149,6 +151,21 @@ defmodule NervesHubLink.Extensions.Components do
   The client can be swapped for a module or an MFA with `refresher`; see
   `NervesHubLink.Extensions.Components.Refresher`.
 
+  ## Network interfaces
+
+  Each of the device's network interfaces but `lo` is a component in the `net`
+  namespace, with how much it has received and sent since boot as readings
+  (`bytes_received_total`, `bytes_sent_total`), and its link state and
+  addresses as state. See
+  `NervesHubLink.Extensions.Components.NetworkInterfaces` for every field.
+
+  They come from the default **source**, a part of the set NervesHubLink looks
+  up for itself every `sources_interval_seconds` and whenever NervesHub asks.
+  A source's components are kept apart from your application's:
+  `set_components/1` and your client's answer leave them alone. `sources: []`
+  leaves them out, and `NervesHubLink.Extensions.Components.Source` says how
+  to configure them, replace them, or describe one interface yourself.
+
   ## Configuration
 
       config :nerves_hub_link,
@@ -157,7 +174,10 @@ defmodule NervesHubLink.Extensions.Components do
           refresher: MyApp.ComponentRefresher,
           refresh_timeout_seconds: 30,
           # How many readings to hold while they can't be sent.
-          max_readings: 600
+          max_readings: 600,
+          # Parts of the set NervesHubLink looks up itself, and how often.
+          sources: [NervesHubLink.Extensions.Components.NetworkInterfaces],
+          sources_interval_seconds: 60
         ]
 
   ## Bad entries
@@ -175,6 +195,7 @@ defmodule NervesHubLink.Extensions.Components do
   alias NervesHubLink.Extensions.Components.Component
   alias NervesHubLink.Extensions.Components.Config
   alias NervesHubLink.Extensions.Components.Reading
+  alias NervesHubLink.Extensions.Components.Sources
   alias NervesHubLink.Extensions.Components.StateChange
   alias NervesHubLink.Extensions.Components.Store
 
@@ -417,7 +438,12 @@ defmodule NervesHubLink.Extensions.Components do
     parent = self()
 
     {pid, monitor} =
-      spawn_monitor(fn -> send(parent, {:refreshed, self(), call(refresher, opts)}) end)
+      spawn_monitor(fn ->
+        # The sources first, so the snapshot answering this sync has what
+        # they find now. They share the refresher's timeout.
+        :ok = Sources.refresh(Config.refresh_timeout())
+        send(parent, {:refreshed, self(), call(refresher, opts)})
+      end)
 
     timer = Process.send_after(self(), {:refresh_timeout, pid}, Config.refresh_timeout())
 
