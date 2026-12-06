@@ -287,8 +287,14 @@ defmodule NervesHubLink.Extensions.Components.Component do
   # `%{}` tells NervesHub the component has no state at all.
   defp put_state(entry, nil, _key), do: entry
 
-  defp put_state(entry, state, key) when is_map(state) and not is_struct(state),
-    do: Map.put(entry, "state", state(state, key))
+  # A state given with entries, none of which could be sent, is left out too:
+  # sending `%{}` would wipe the state the component already has.
+  defp put_state(entry, state, key) when is_map(state) and not is_struct(state) do
+    case state(state, key) do
+      checked when map_size(checked) == 0 and map_size(state) > 0 -> entry
+      checked -> Map.put(entry, "state", checked)
+    end
+  end
 
   defp put_state(entry, state, key) do
     Check.warn(
