@@ -35,7 +35,7 @@ defmodule NervesHubLink.Extensions.Components.Update do
 
   Every format but `:image_reference` is a file:
 
-    * `url` - where to download it, over HTTPS without credentials.
+    * `url` - where to download it, without credentials.
     * `size` - in bytes.
     * `sha256` - lower case hex. Check the file against it before installing
       anything.
@@ -50,7 +50,8 @@ defmodule NervesHubLink.Extensions.Components.Update do
 
   An `:image_reference` names an image to pull from its registry instead:
 
-    * `reference` - pinned by digest, which is `version`. Pull by this.
+    * `reference` - pinned by digest, which is `version`: it ends in
+      `@` and `version`. Pull by this.
     * `tag` - the tag it was looked up from, to apply locally if you want to.
       Never pull by it.
     * `manifest_digests` - each platform's manifest digest, when `reference`
@@ -60,7 +61,8 @@ defmodule NervesHubLink.Extensions.Components.Update do
   Fields that don't apply to the format are `nil`, or `[]` for
   `manifest_digests`. A file NervesHub sent without a `url`, or without a
   `sha256` of 64 lower case hex characters, and an image without a
-  `reference`, never reach the installer: each is left out of the list with a
+  `reference` pinned to a `version` of `sha256:` and 64 lower case hex
+  characters, never reach the installer: each is left out of the list with a
   warning.
 
   ## Trust
@@ -191,13 +193,27 @@ defmodule NervesHubLink.Extensions.Components.Update do
     }
   end
 
-  # An image is pulled by its reference. Anything else is a file, which must
-  # say where it is and what to check it against, so an installer never has
-  # to decide what to do without either.
-  defp check_source(%__MODULE__{format: :image_reference, reference: nil} = update),
-    do: {:error, "artifact #{inspect(update.update_id)} has no reference"}
+  # An image is pulled by its reference, which must be pinned to the digest
+  # it is checked against: a tag could pull anything. Anything else is a
+  # file, which must say where it is and what to check it against, so an
+  # installer never has to decide what to do without either.
+  defp check_source(%__MODULE__{format: :image_reference} = update) do
+    cond do
+      update.reference == nil ->
+        {:error, "artifact #{inspect(update.update_id)} has no reference"}
 
-  defp check_source(%__MODULE__{format: :image_reference} = update), do: {:ok, update}
+      not (update.version =~ ~r/\Asha256:[0-9a-f]{64}\z/) ->
+        {:error,
+         "artifact #{inspect(update.update_id)} has no version of sha256: and 64 lower case hex"}
+
+      not String.ends_with?(update.reference, "@" <> update.version) ->
+        {:error,
+         "artifact #{inspect(update.update_id)} has a reference not pinned to its version"}
+
+      true ->
+        {:ok, update}
+    end
+  end
 
   defp check_source(%__MODULE__{url: nil} = update),
     do: {:error, "artifact #{inspect(update.update_id)} has no url"}

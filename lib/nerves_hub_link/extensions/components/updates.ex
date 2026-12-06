@@ -30,8 +30,7 @@ defmodule NervesHubLink.Extensions.Components.Updates do
   require Logger
 
   # NervesHub takes progress at five a second, with a burst of twenty, per
-  # device, and drops what is over. The contract asks for at most one a
-  # second per component.
+  # device, and drops what is over. Each component sends at most one a second.
   @progress_per_second 5
   @progress_burst 20
   @progress_interval_ms 1_000
@@ -66,6 +65,15 @@ defmodule NervesHubLink.Extensions.Components.Updates do
   @doc "The latest copy of an update NervesHub has sent, with its newest `url`."
   @spec update(String.t()) :: {:ok, Update.t()} | {:error, :unknown_update | :not_running}
   def update(update_id), do: call({:update, update_id})
+
+  @doc """
+  The store's components have changed: work out again which components need
+  each update, as a list that arrived before the store was filled, or a
+  component added since, would otherwise wait for the next list. Does
+  nothing when the extension isn't running.
+  """
+  @spec components_changed() :: :ok
+  def components_changed(), do: cast(:components_changed)
 
   @doc """
   The device is starting a firmware update: stop every component that hasn't
@@ -134,6 +142,38 @@ defmodule NervesHubLink.Extensions.Components.Updates do
     plan(state, firmware_updating?)
 
     {:noreply, state}
+  end
+
+  def handle_cast(:components_changed, %{order: []} = state), do: {:noreply, state}
+
+  def handle_cast(:components_changed, state) do
+    components = Store.components()
+
+    rechecked =
+      state.order
+      |> Enum.reduce(%{state | updates: %{}, order: []}, fn update_id, acc ->
+        track(acc, Map.fetch!(state.updates, update_id), components)
+      end)
+      |> Map.update!(:order, &Enum.reverse/1)
+
+    # Most changes (a name, whether it's reachable, when it was last seen)
+    # don't touch which components need what, and the installer isn't
+    # bothered for them.
+    if serials(rechecked) == serials(state) do
+      {:noreply, state}
+    else
+      firmware_updating? = state.firmware_updating?.()
+
+      state =
+        rechecked
+        |> cancel_dropped_serials()
+        |> cancel_all_if(firmware_updating?, "the device is updating its firmware")
+        |> flush()
+
+      plan(state, firmware_updating?)
+
+      {:noreply, state}
+    end
   end
 
   def handle_cast(:firmware_update_started, state) do
@@ -249,6 +289,8 @@ defmodule NervesHubLink.Extensions.Components.Updates do
         entries: entries
     }
   end
+
+  defp serials(state), do: Map.new(state.updates, fn {id, update} -> {id, update.serials} end)
 
   defp finished?(state, key) do
     case state.entries[key] do
@@ -434,9 +476,9 @@ defmodule NervesHubLink.Extensions.Components.Updates do
     installer = Config.installer()
 
     case call_installer(installer, updates) do
+      :ok -> :ok
       :unsupported -> not_applicable(updates)
-      {:error, reason} -> warn_installer(installer, "returned #{inspect(reason)}")
-      _ok -> :ok
+      other -> warn_installer(installer, "returned #{inspect(other)}")
     end
   catch
     kind, reason -> warn_installer(Config.installer(), "#{kind}: #{inspect(reason)}")
