@@ -54,11 +54,16 @@ defmodule NervesHubLink.Extensions.Components.Installer do
 
     * An `update_id` it is already working on is the same update, sent again.
       Carry on, and use the new `url` if the old one has expired.
-    * Work for an `update_id` that is no longer in the list, or a serial no
-      longer in its `serials`, is no longer wanted. Stop any component that
-      hasn't started installing. NervesHubLink has already reported it
-      `failed` with `cancelled`. A component already installing finishes and
-      reports as usual: stopping a flash half way is worse than finishing it.
+    * Work for an `update_id` that is no longer in the list is no longer
+      wanted. Stop any component that hasn't started installing.
+      NervesHubLink has already reported it `failed` with `cancelled`. A
+      component already installing finishes and reports as usual: stopping
+      a flash half way is worse than finishing it.
+    * A serial no longer in its update's `serials` has left the device, or
+      already reports the version. Leave it be while it's gone. Nothing is
+      reported for it, and if it comes back it is in `serials` again: carry
+      on where it was, as a Zigbee node that rejoins or a USB device that
+      re-enumerates should.
 
   It is called from a process of its own, one call at a time, so start the
   work and return: a slow installer only holds up the next list. A list that

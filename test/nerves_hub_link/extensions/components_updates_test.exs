@@ -169,6 +169,12 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest do
       assert update.manifest_digests == []
     end
 
+    test "keeps its url out of what it prints" do
+      assert {:ok, update} = Update.parse(@probe_firmware)
+      assert update.url == @probe_firmware["url"]
+      refute inspect(update) =~ "example.com"
+    end
+
     test "keeps a format it doesn't know as NervesHub wrote it" do
       assert {:ok, %Update{format: "esp_ota"}} =
                Update.parse(%{@probe_firmware | "format" => "esp_ota"})
@@ -276,13 +282,6 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest do
       refute_receive {:installer_called, _call}, 100
 
       :ok = Components.set_components([@web])
-
-      assert_status(@probe_a, %{
-        "status" => "failed",
-        "reason" => "cancelled",
-        "detail" => "the component is up to date or no longer on the device"
-      })
-
       assert_receive {:installer_called, {:installer, []}}
     end
 
@@ -314,7 +313,10 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest do
         with_log(fn ->
           target_versions([@probe_firmware])
           assert_receive {:installer_called, {:installer, [_probe]}}
-          Process.sleep(50)
+          # The runner takes one plan at a time, so the first warning is
+          # logged before the installer is called again.
+          target_versions([@probe_firmware])
+          assert_receive {:installer_called, {:installer, [_probe]}}
         end)
 
       assert log =~ "returned {:ok, #PID<"
@@ -542,26 +544,24 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest do
       assert_status(@probe_b, %{"status" => "installed"})
     end
 
-    test "stops a component its update no longer names" do
-      assert report(@probe_a, :downloading, progress: 10) == :ok
-      assert_status(@probe_a, %{"status" => "downloading"})
+    test "doesn't cancel a component that leaves the device, and carries on when it is back" do
       assert report(@probe_b, :queued) == :ok
       assert_status(@probe_b, %{"status" => "queued"})
 
+      # A Zigbee node that leaves and rejoins, or a USB device that
+      # re-enumerates.
       :ok = Components.set_components([@probe_a, @web])
-      assert_receive {:pushed, "extensions", "components:snapshot", _snapshot}
-      target_versions([@probe_firmware, @web_image])
-
-      assert_status(@probe_b, %{
-        "status" => "failed",
-        "reason" => "cancelled",
-        "detail" => "the component is up to date or no longer on the device"
-      })
-
       assert_receive {:installer_called, {:installer, [probe, _web]}}
       assert probe.serials == [@probe_a.serial]
-      assert report(@probe_b, :installing) == {:error, :cancelled}
-      assert report(@probe_a, :downloading, progress: 20) == :ok
+      refute_receive {:pushed, _, "components:update_status", %{"status" => "failed"}}, 100
+
+      :ok = Components.set_components([@probe_a, @probe_b, @web])
+      assert_receive {:installer_called, {:installer, [probe, _web]}}
+      assert probe.serials == [@probe_a.serial, @probe_b.serial]
+
+      # Progress, so at most once a second after its `queued`.
+      assert report(@probe_b, :installing) == :ok
+      assert_status(@probe_b, %{"status" => "installing"}, 1_500)
     end
 
     test "stops what hasn't started installing when a firmware update starts" do
