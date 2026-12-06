@@ -35,6 +35,7 @@ defmodule NervesHubLink.Extensions.Components.Store do
   alias NervesHubLink.Extensions.Components
   alias NervesHubLink.Extensions.Components.Component
   alias NervesHubLink.Extensions.Components.Config
+  alias NervesHubLink.Extensions.Components.Updates
 
   require Logger
 
@@ -271,6 +272,10 @@ defmodule NervesHubLink.Extensions.Components.Store do
 
   defp update_set(state, components, states) do
     before = snapshot(state)
+
+    # Which components need an update rests on their models and versions.
+    if components != state.components, do: Updates.components_changed()
+
     state = %{state | components: components, states: states} |> forget_readings()
 
     if snapshot(state) == before, do: state, else: schedule_snapshot(state)

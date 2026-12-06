@@ -97,10 +97,11 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest do
     "vendor" => "ghcr.io",
     "model" => "nerves-hub/nerves-hub",
     "key" => "image_digest",
-    "version" => "sha256:index",
+    "version" => "sha256:7d41c0e2b9f84a63c15e0d7f2a9b8c4e6f1d3a5b7c9e2f4a6b8d0c1e3f5a7b9d",
     "label" => "2.6.1",
     "format" => "image_reference",
-    "reference" => "ghcr.io/nerves-hub/nerves-hub@sha256:index",
+    "reference" =>
+      "ghcr.io/nerves-hub/nerves-hub@sha256:7d41c0e2b9f84a63c15e0d7f2a9b8c4e6f1d3a5b7c9e2f4a6b8d0c1e3f5a7b9d",
     "tag" => "2.6.1",
     "manifest_digests" => ["sha256:amd64", "sha256:arm64"]
   }
@@ -195,6 +196,15 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest do
       assert {:error, message} = Update.parse(Map.delete(@web_image, "reference"))
       assert message =~ "has no reference"
     end
+
+    test "refuses an image whose reference isn't pinned to its version" do
+      tagged = %{@web_image | "reference" => "ghcr.io/nerves-hub/nerves-hub:latest"}
+      assert {:error, message} = Update.parse(tagged)
+      assert message =~ "not pinned"
+
+      assert {:error, message} = Update.parse(%{@web_image | "version" => "sha256:index"})
+      assert message =~ "has no version"
+    end
   end
 
   describe "the list NervesHub sends" do
@@ -244,6 +254,38 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest do
       assert_receive {:installer_called, {:installer, []}}
     end
 
+    test "is worked out again when the device's components change" do
+      connected([@web])
+
+      target_versions([@probe_firmware])
+      assert_receive {:installer_called, {:installer, []}}
+
+      :ok = Components.set_components([@web, @probe_a])
+
+      assert_receive {:installer_called,
+                      {:installer, [%Update{update_id: @probe_id, serials: serials}]}}
+
+      assert serials == [@probe_a.serial]
+
+      assert report(@probe_a, :queued) == :ok
+      assert_status(@probe_a, %{"status" => "queued"})
+
+      # A change that doesn't touch what needs the update doesn't call the
+      # installer again.
+      :ok = Components.set_components([@web, Map.put(@probe_a, :name, "Hall probe")])
+      refute_receive {:installer_called, _call}, 100
+
+      :ok = Components.set_components([@web])
+
+      assert_status(@probe_a, %{
+        "status" => "failed",
+        "reason" => "cancelled",
+        "detail" => "the component is up to date or no longer on the device"
+      })
+
+      assert_receive {:installer_called, {:installer, []}}
+    end
+
     test "leaves out an artifact for a model the device doesn't have" do
       connected([@web])
 
@@ -262,6 +304,20 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest do
         end)
 
       assert log =~ "ignoring an update"
+    end
+
+    test "logs an installer that answers anything but :ok or :unsupported" do
+      Application.put_env(:nerves_hub_link, :test_installer_result, {:ok, self()})
+      connected([@probe_a])
+
+      {_, log} =
+        with_log(fn ->
+          target_versions([@probe_firmware])
+          assert_receive {:installer_called, {:installer, [_probe]}}
+          Process.sleep(50)
+        end)
+
+      assert log =~ "returned {:ok, #PID<"
     end
 
     test "goes to an installer configured as an MFA, with the updates appended" do

@@ -42,8 +42,10 @@ defmodule NervesHubLink.Extensions.Components.Installer do
 
   Every time NervesHub sends the list (when the device joins, when its group
   gets a release that keeps the firmware, and when a person retries a
-  component from the web UI), and when the device starts updating its own
-  firmware, with `[]`.
+  component from the web UI). Again when the device's components change which
+  of them need an update: a list that came before your refresher had set the
+  components, a component added or taken away, or one now reporting the
+  version. And when the device starts updating its own firmware, with `[]`.
 
   Each call is everything left to do, never a change: one
   `NervesHubLink.Extensions.Components.Update` per artifact, each naming the
