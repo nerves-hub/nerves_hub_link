@@ -87,7 +87,7 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest do
     "format" => "zigbee_ota",
     "url" => "https://example.com/probe.ota",
     "size" => 233_472,
-    "sha256" => "e20b7c44",
+    "sha256" => "e20b7c44a9d07f61c3e8b52d4f9a6c1e0b7d3f8a2c5e9b4d6f1a8c3e7b2d91af",
     "expires_at" => "2026-12-03T10:42:00Z"
   }
 
@@ -177,6 +177,24 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest do
       assert {:error, message} = Update.parse(Map.delete(@probe_firmware, "key"))
       assert message =~ "has no key"
     end
+
+    test "refuses a file without a url, or without a sha256 to check it against" do
+      assert {:error, message} = Update.parse(Map.delete(@probe_firmware, "url"))
+      assert message =~ "has no url"
+
+      for sha256 <- [nil, "e20b7c44", String.upcase(@probe_firmware["sha256"])] do
+        assert {:error, message} = Update.parse(%{@probe_firmware | "sha256" => sha256})
+        assert message =~ "has no sha256"
+      end
+
+      assert {:error, _message} =
+               Update.parse(%{@probe_firmware | "format" => "esp_ota", "sha256" => nil})
+    end
+
+    test "refuses an image without a reference to pull" do
+      assert {:error, message} = Update.parse(Map.delete(@web_image, "reference"))
+      assert message =~ "has no reference"
+    end
   end
 
   describe "the list NervesHub sends" do
@@ -211,7 +229,13 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest do
           "format" => "docker_archive"
       }
 
-      archive = Map.merge(archive, %{"index_digest" => "sha256:index-json", "url" => "https://x"})
+      archive =
+        Map.merge(archive, %{
+          "index_digest" => "sha256:index-json",
+          "url" => "https://x",
+          "sha256" => @probe_firmware["sha256"]
+        })
+
       loaded = put_in(@web, [:versions, :image_id], "sha256:index-json")
       connected([loaded])
 
@@ -394,6 +418,41 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest do
     end
   end
 
+  describe "progress from many components" do
+    test "sends progress for the component that has waited longest first" do
+      # Twenty components use the burst at once; from then on five a second
+      # go out, while every one of them keeps reporting. In key order, the
+      # first five would win every second and the rest would wait for good.
+      probes =
+        for n <- 1..20 do
+          %{@probe_a | serial: "00:12:4b:00:2a:3f:92:#{String.pad_leading("#{n}", 2, "0")}"}
+        end
+
+      connected(probes)
+      target_versions([@probe_firmware])
+      assert_receive {:installer_called, {:installer, [%Update{serials: serials}]}}
+      assert length(serials) == 20
+
+      reporter =
+        spawn_link(fn ->
+          for step <- 1..70 do
+            for probe <- probes, do: report(probe, :downloading, progress: step)
+            Process.sleep(50)
+          end
+        end)
+
+      sent = collect_progress(System.monotonic_time(:millisecond) + 3_200, %{})
+
+      for probe <- Enum.slice(probes, 9, 2) do
+        assert Map.get(sent, probe.serial, 0) >= 2,
+               "#{probe.serial} got #{Map.get(sent, probe.serial, 0)} progress through"
+      end
+
+      Process.unlink(reporter)
+      Process.exit(reporter, :kill)
+    end
+  end
+
   describe "cancelling" do
     setup do
       connected([@probe_a, @probe_b, @web])
@@ -425,6 +484,28 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest do
       assert report(@probe_a, :installing) == {:error, :cancelled}
       assert report(@probe_b, :installed) == :ok
       assert_status(@probe_b, %{"status" => "installed"})
+    end
+
+    test "stops a component its update no longer names" do
+      assert report(@probe_a, :downloading, progress: 10) == :ok
+      assert_status(@probe_a, %{"status" => "downloading"})
+      assert report(@probe_b, :queued) == :ok
+      assert_status(@probe_b, %{"status" => "queued"})
+
+      :ok = Components.set_components([@probe_a, @web])
+      assert_receive {:pushed, "extensions", "components:snapshot", _snapshot}
+      target_versions([@probe_firmware, @web_image])
+
+      assert_status(@probe_b, %{
+        "status" => "failed",
+        "reason" => "cancelled",
+        "detail" => "the component is up to date or no longer on the device"
+      })
+
+      assert_receive {:installer_called, {:installer, [probe, _web]}}
+      assert probe.serials == [@probe_a.serial]
+      assert report(@probe_b, :installing) == {:error, :cancelled}
+      assert report(@probe_a, :downloading, progress: 20) == :ok
     end
 
     test "stops what hasn't started installing when a firmware update starts" do
@@ -524,6 +605,21 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest do
                    timeout
 
     assert Map.take(payload, Map.keys(expected)) == expected
+  end
+
+  defp collect_progress(deadline, sent) do
+    case deadline - System.monotonic_time(:millisecond) do
+      left when left > 0 ->
+        receive do
+          {:pushed, "extensions", "components:update_status", %{"serial" => serial}} ->
+            collect_progress(deadline, Map.update(sent, serial, 1, &(&1 + 1)))
+        after
+          left -> sent
+        end
+
+      _past ->
+        sent
+    end
   end
 
   defp restore(key, nil), do: Application.delete_env(:nerves_hub_link, key)

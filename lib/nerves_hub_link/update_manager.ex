@@ -263,8 +263,8 @@ defmodule NervesHubLink.UpdateManager do
       :apply ->
         Logger.info("[NervesHubLink:UpdateManager] Starting firmware update")
 
-        # Component updates that haven't started installing stop for the
-        # firmware, as the components contract asks.
+        # Cancels component updates that haven't started installing; one
+        # already installing finishes.
         ComponentUpdates.firmware_update_started()
 
         {:ok, updater_pid} =

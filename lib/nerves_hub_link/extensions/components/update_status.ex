@@ -17,29 +17,6 @@ defmodule NervesHubLink.Extensions.Components.UpdateStatus do
   # apart from the rest, and only the latest one matters.
   @progress ~w(queued waiting downloading installing)
 
-  @type status() ::
-          :queued | :waiting | :downloading | :installing | :installed | :retrying | :failed
-
-  @type reason() ::
-          :not_applicable
-          | :download_failed
-          | :checksum_mismatch
-          | :rejected
-          | :install_failed
-          | :rolled_back
-          | :unreachable
-          | :cancelled
-          | :interrupted
-          | :other
-
-  @doc "Every status, in the order an update goes through them."
-  @spec statuses() :: [status(), ...]
-  def statuses(), do: @statuses
-
-  @doc "Every reason a `retrying` or `failed` can give."
-  @spec reasons() :: [reason(), ...]
-  def reasons(), do: @reasons
-
   @doc """
   Check a status report and write it for the wire.
 
