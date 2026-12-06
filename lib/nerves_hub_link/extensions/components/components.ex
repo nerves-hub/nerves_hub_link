@@ -346,9 +346,8 @@ defmodule NervesHubLink.Extensions.Components do
     # Nothing is sent on start. NervesHub sends `components:sync` when it
     # attaches the extension, and the answer is the first snapshot.
     #
-    # `again` is a sync that arrived while the refresher was running for one
-    # that it doesn't answer: a refresh asked for while a plain sync's
-    # refresher, which won't check, was already running.
+    # `again` is set when a refresh arrives while a plain sync's refresher is
+    # running: that run won't check on the components, so another follows it.
     {:ok, %{refresh: nil, again: nil}}
   end
 
