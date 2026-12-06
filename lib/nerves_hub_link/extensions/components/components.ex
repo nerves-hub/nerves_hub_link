@@ -159,7 +159,7 @@ defmodule NervesHubLink.Extensions.Components do
 
   NervesHubLink hands what is left to do to the device's installer: its
   `NervesHubLink.Client`, through
-  `c:NervesHubLink.Client.components_target_versions/1`, unless `installer`
+  `c:NervesHubLink.Client.components_updates_available/1`, unless `installer`
   names another. Each `NervesHubLink.Extensions.Components.Update` names the
   components that still need it, leaving out those already reporting its
   version. The installer reports how each one goes with

@@ -9,7 +9,7 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest.Installer do
   # Tells the test what it was given, then answers whatever the test set in
   # `:test_installer_result`, `:ok` unless told otherwise.
   @impl NervesHubLink.Extensions.Components.Installer
-  def target_versions(updates), do: answer({:installer, updates})
+  def updates_available(updates), do: answer({:installer, updates})
 
   # For an installer configured as an MFA, called with the updates appended.
   @spec run(atom(), list()) :: term()
@@ -33,7 +33,7 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest.Client do
   alias NervesHubLink.Extensions.ComponentsUpdatesTest.Installer
 
   @impl NervesHubLink.Client
-  def components_target_versions(updates), do: Installer.answer({:client, updates})
+  def components_updates_available(updates), do: Installer.answer({:client, updates})
 end
 
 defmodule NervesHubLink.Extensions.ComponentsUpdatesTest.DefaultClient do

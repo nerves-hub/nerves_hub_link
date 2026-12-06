@@ -155,14 +155,14 @@ Whatever answers runs in a process of its own, so a slow check holds up nothing 
 
 A deployment release can carry an artifact for a component model alongside the device's firmware: a power controller's firmware, a Zigbee node's OTA image, a container's image. NervesHub sends the device the list its release carries when it joins, when its group gets a release that keeps the firmware, and when a person retries a component from the web UI. The device installs them itself, in the order that suits it, and reports how each component goes.
 
-NervesHubLink hands what is left to do to `components_target_versions/1` on your client. Each `NervesHubLink.Extensions.Components.Update` is one artifact, with the components on this device that still need it in `serials`: of its model, and not already reporting its version.
+NervesHubLink hands what is left to do to `components_updates_available/1` on your client. Each `NervesHubLink.Extensions.Components.Update` is one artifact, with the components on this device that still need it in `serials`: of its model, and not already reporting its version.
 
 ```elixir
 defmodule MyApp.NervesHubLinkClient do
   use NervesHubLink.Client
 
   @impl NervesHubLink.Client
-  def components_target_versions(updates) do
+  def components_updates_available(updates) do
     # The whole list each time: carry on with what is already running, start
     # what is new, and stop what has gone.
     MyApp.ComponentUpdater.run(updates)

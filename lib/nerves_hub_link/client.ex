@@ -17,7 +17,7 @@ defmodule NervesHubLink.Client do
   - `c:archive_available/1` - an archive is available to download from NervesHub
   - `c:archive_ready/2` - an archive has been downloaded and is available for use
   - `c:components_sync/1` - NervesHub asked for the device's components
-  - `c:components_target_versions/1` - NervesHub sent the updates a release wants on the device's components
+  - `c:components_updates_available/1` - NervesHub sent the updates a release wants on the device's components
   - `c:connected/0` - a connection to NervesHub has been established
   - `c:firmware_auto_revert_detected?/0` - checks if a firmware revert occurred
   - `c:firmware_validated?/0` - checks if the current firmware has been validated
@@ -102,8 +102,8 @@ defmodule NervesHubLink.Client do
           | {:ok, [NervesHubLink.Extensions.Components.Component.input()]}
           | {:error, term()}
 
-  @typedoc "Supported responses from `components_target_versions/1`"
-  @type components_target_versions_response :: :ok | :unsupported
+  @typedoc "Supported responses from `components_updates_available/1`"
+  @type components_updates_available_response :: :ok | :unsupported
 
   @typedoc "Firmware update progress, completion or error report"
   @type fwup_message ::
@@ -271,14 +271,14 @@ defmodule NervesHubLink.Client do
   See `NervesHubLink.Extensions.Components.Installer` for what an installer
   has to do, and for installing from something other than the client.
   """
-  @callback components_target_versions(
+  @callback components_updates_available(
               updates :: [NervesHubLink.Extensions.Components.Update.t()]
             ) ::
-              components_target_versions_response()
+              components_updates_available_response()
 
   @optional_callbacks [
     components_sync: 1,
-    components_target_versions: 1,
+    components_updates_available: 1,
     connected: 0,
     firmware_auto_revert_detected?: 0,
     firmware_validated?: 0,
@@ -342,14 +342,14 @@ defmodule NervesHubLink.Client do
   end
 
   @doc """
-  Calls `c:components_target_versions/1` on the configured client, or returns
+  Calls `c:components_updates_available/1` on the configured client, or returns
   `:unsupported` for a client that doesn't implement it.
   """
-  @spec components_target_versions([NervesHubLink.Extensions.Components.Update.t()]) ::
-          components_target_versions_response() | {:error, term()} | {:exit, term()}
-  def components_target_versions(updates) do
-    if function_exported?(mod(), :components_target_versions, 1) do
-      apply_wrap(mod(), :components_target_versions, [updates])
+  @spec components_updates_available([NervesHubLink.Extensions.Components.Update.t()]) ::
+          components_updates_available_response() | {:error, term()} | {:exit, term()}
+  def components_updates_available(updates) do
+    if function_exported?(mod(), :components_updates_available, 1) do
+      apply_wrap(mod(), :components_updates_available, [updates])
     else
       :unsupported
     end
@@ -626,12 +626,12 @@ defmodule NervesHubLink.Client do
       def components_sync(_opts), do: :ok
 
       @impl NervesHubLink.Client
-      def components_target_versions(_updates), do: :unsupported
+      def components_updates_available(_updates), do: :unsupported
 
       defoverridable archive_available: 1,
                      archive_ready: 2,
                      components_sync: 1,
-                     components_target_versions: 1,
+                     components_updates_available: 1,
                      handle_error: 1,
                      handle_fwup_message: 1,
                      identify: 0,
