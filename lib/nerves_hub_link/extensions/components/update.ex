@@ -58,7 +58,18 @@ defmodule NervesHubLink.Extensions.Components.Update do
       date.
 
   Fields that don't apply to the format are `nil`, or `[]` for
-  `manifest_digests`.
+  `manifest_digests`. A file NervesHub sent without a `url`, or without a
+  `sha256` of 64 lower case hex characters, and an image without a
+  `reference`, never reach the installer: each is left out of the list with a
+  warning.
+
+  ## Trust
+
+  Artifacts aren't signed, unlike firmware. `sha256` and a pinned digest only
+  prove the device got what NervesHub named, so anybody who can make a release
+  for the device can send it any artifact. A component that must only run
+  code you built checks the artifact against a key of its own, as a
+  bootloader that only takes signed images does.
   """
 
   @formats %{
@@ -119,32 +130,14 @@ defmodule NervesHubLink.Extensions.Components.Update do
 
   @doc false
   # One entry of `components:target_versions`, as NervesHub sent it. An entry
-  # missing what identifies it can't be installed or reported on, so it is
-  # refused whole; anything optional that is malformed is left out.
+  # missing what identifies it can't be installed or reported on, and one
+  # without where to get it or what to check it against mustn't be, so either
+  # is refused whole; anything optional that is malformed is left out.
   @spec parse(term()) :: {:ok, t()} | {:error, String.t()}
   def parse(artifact) when is_map(artifact) do
     case Enum.find(@required, &(not non_empty_string?(artifact[&1]))) do
       nil ->
-        {:ok,
-         %__MODULE__{
-           update_id: artifact["update_id"],
-           namespace: artifact["namespace"],
-           vendor: artifact["vendor"],
-           model: artifact["model"],
-           key: artifact["key"],
-           version: artifact["version"],
-           format: Map.get(@formats, artifact["format"], artifact["format"]),
-           label: string(artifact["label"]),
-           url: string(artifact["url"]),
-           size: size(artifact["size"]),
-           sha256: string(artifact["sha256"]),
-           expires_at: timestamp(artifact["expires_at"]),
-           platform: string(artifact["platform"]),
-           index_digest: string(artifact["index_digest"]),
-           reference: string(artifact["reference"]),
-           tag: string(artifact["tag"]),
-           manifest_digests: digests(artifact["manifest_digests"])
-         }}
+        artifact |> build() |> check_source()
 
       field ->
         {:error, "artifact #{inspect(artifact["update_id"])} has no #{field}"}
@@ -175,6 +168,45 @@ defmodule NervesHubLink.Extensions.Components.Update do
 
   defp accepted_versions(update),
     do: Enum.reject([update.version, update.index_digest | update.manifest_digests], &is_nil/1)
+
+  defp build(artifact) do
+    %__MODULE__{
+      update_id: artifact["update_id"],
+      namespace: artifact["namespace"],
+      vendor: artifact["vendor"],
+      model: artifact["model"],
+      key: artifact["key"],
+      version: artifact["version"],
+      format: Map.get(@formats, artifact["format"], artifact["format"]),
+      label: string(artifact["label"]),
+      url: string(artifact["url"]),
+      size: size(artifact["size"]),
+      sha256: string(artifact["sha256"]),
+      expires_at: timestamp(artifact["expires_at"]),
+      platform: string(artifact["platform"]),
+      index_digest: string(artifact["index_digest"]),
+      reference: string(artifact["reference"]),
+      tag: string(artifact["tag"]),
+      manifest_digests: digests(artifact["manifest_digests"])
+    }
+  end
+
+  # An image is pulled by its reference. Anything else is a file, which must
+  # say where it is and what to check it against, so an installer never has
+  # to decide what to do without either.
+  defp check_source(%__MODULE__{format: :image_reference, reference: nil} = update),
+    do: {:error, "artifact #{inspect(update.update_id)} has no reference"}
+
+  defp check_source(%__MODULE__{format: :image_reference} = update), do: {:ok, update}
+
+  defp check_source(%__MODULE__{url: nil} = update),
+    do: {:error, "artifact #{inspect(update.update_id)} has no url"}
+
+  defp check_source(%__MODULE__{} = update) do
+    if is_binary(update.sha256) and update.sha256 =~ ~r/\A[0-9a-f]{64}\z/,
+      do: {:ok, update},
+      else: {:error, "artifact #{inspect(update.update_id)} has no sha256 of 64 lower case hex"}
+  end
 
   defp non_empty_string?(value), do: is_binary(value) and value != ""
 

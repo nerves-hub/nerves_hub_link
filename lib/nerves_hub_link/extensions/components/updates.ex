@@ -126,6 +126,7 @@ defmodule NervesHubLink.Extensions.Components.Updates do
       |> Enum.reduce(%{state | updates: %{}, order: []}, &track(&2, &1, components))
       |> Map.update!(:order, &Enum.reverse/1)
       |> cancel("it is no longer in the release", &MapSet.member?(departed, elem(&1, 0)))
+      |> cancel_dropped_serials()
       |> cancel_all_if(firmware_updating?, "the device is updating its firmware")
       |> resend(ids)
       |> flush()
@@ -279,6 +280,17 @@ defmodule NervesHubLink.Extensions.Components.Updates do
     %{state | entries: entries}
   end
 
+  # A component its update still names, but no longer in its `serials`: it
+  # has gone from the device, or reports the version some other way.
+  defp cancel_dropped_serials(state) do
+    cancel(state, "the component is up to date or no longer on the device", fn {id, serial} ->
+      case state.updates do
+        %{^id => update} -> serial not in update.serials
+        _updates -> false
+      end
+    end)
+  end
+
   defp cancel_all_if(state, true, detail), do: cancel(state, detail, fn _key -> true end)
   defp cancel_all_if(state, false, _detail), do: state
 
@@ -299,7 +311,8 @@ defmodule NervesHubLink.Extensions.Components.Updates do
   end
 
   # What hasn't been sent goes now: a component's last status, never dropped,
-  # and progress as the device's bucket and the second per component allow.
+  # and progress as the device's bucket and the second per component allow,
+  # the component that has waited longest first, so every one gets a turn.
   # A push that fails means the extension is detached; everything waits for
   # the list NervesHub sends when it attaches again.
   defp flush(state) do
@@ -309,7 +322,7 @@ defmodule NervesHubLink.Extensions.Components.Updates do
     {progress, never_held} =
       state.entries
       |> Enum.filter(fn {_key, entry} -> not entry.sent? end)
-      |> Enum.sort_by(fn {key, _entry} -> key end)
+      |> Enum.sort_by(fn {key, entry} -> {entry.sent_at != nil, entry.sent_at, key} end)
       |> Enum.split_with(fn {_key, entry} -> UpdateStatus.progress?(status(entry)) end)
 
     {state, result} =

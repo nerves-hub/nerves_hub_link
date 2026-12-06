@@ -521,17 +521,17 @@ defmodule NervesHubLink.Extensions.Components do
     {:noreply, start_refresh(state, refresh?(payload))}
   end
 
-  def handle_event("target_versions", payload, state) do
-    case payload do
-      %{"artifacts" => artifacts} ->
-        Updates.target_versions(artifacts)
+  def handle_event("target_versions", %{"artifacts" => artifacts}, state) do
+    Updates.target_versions(artifacts)
 
-      other ->
-        Logger.warning(
-          "[#{inspect(__MODULE__)}] ignoring target_versions without artifacts: " <>
-            inspect(other, limit: 5)
-        )
-    end
+    {:noreply, state}
+  end
+
+  def handle_event("target_versions", payload, state) do
+    Logger.warning(
+      "[#{inspect(__MODULE__)}] ignoring target_versions without artifacts: " <>
+        inspect(payload, limit: 5)
+    )
 
     {:noreply, state}
   end
