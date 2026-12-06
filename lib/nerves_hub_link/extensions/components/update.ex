@@ -106,6 +106,9 @@ defmodule NervesHubLink.Extensions.Components.Update do
           serials: [String.t()]
         }
 
+  # `url` may carry a signature in its query, which is a credential: it is
+  # kept out of logs and crash reports, and stays readable as `update.url`.
+  @derive {Inspect, except: [:url]}
   @enforce_keys [:update_id, :namespace, :vendor, :model, :key, :version, :format]
   defstruct [
     :update_id,

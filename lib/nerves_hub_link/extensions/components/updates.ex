@@ -130,11 +130,9 @@ defmodule NervesHubLink.Extensions.Components.Updates do
       state.updates |> Map.keys() |> Enum.reject(&MapSet.member?(ids, &1)) |> MapSet.new()
 
     state =
-      updates
-      |> Enum.reduce(%{state | updates: %{}, order: []}, &track(&2, &1, components))
-      |> Map.update!(:order, &Enum.reverse/1)
+      state
+      |> track_all(updates, components)
       |> cancel("it is no longer in the release", &MapSet.member?(departed, elem(&1, 0)))
-      |> cancel_dropped_serials()
       |> cancel_all_if(firmware_updating?, "the device is updating its firmware")
       |> resend(ids)
       |> flush()
@@ -147,14 +145,8 @@ defmodule NervesHubLink.Extensions.Components.Updates do
   def handle_cast(:components_changed, %{order: []} = state), do: {:noreply, state}
 
   def handle_cast(:components_changed, state) do
-    components = Store.components()
-
-    rechecked =
-      state.order
-      |> Enum.reduce(%{state | updates: %{}, order: []}, fn update_id, acc ->
-        track(acc, Map.fetch!(state.updates, update_id), components)
-      end)
-      |> Map.update!(:order, &Enum.reverse/1)
+    updates = Enum.map(state.order, &Map.fetch!(state.updates, &1))
+    rechecked = track_all(state, updates, Store.components())
 
     # Most changes (a name, whether it's reachable, when it was last seen)
     # don't touch which components need what, and the installer isn't
@@ -166,7 +158,6 @@ defmodule NervesHubLink.Extensions.Components.Updates do
 
       state =
         rechecked
-        |> cancel_dropped_serials()
         |> cancel_all_if(firmware_updating?, "the device is updating its firmware")
         |> flush()
 
@@ -262,6 +253,17 @@ defmodule NervesHubLink.Extensions.Components.Updates do
     []
   end
 
+  # The list, in order, each update with the components that need it now.
+  # A component that has left the device drops out of `serials` but keeps
+  # its entry and status: it isn't cancelled, since NervesHub only cancels
+  # for an artifact leaving the list or a firmware update, and `failed` is
+  # for good. If it comes back, its update carries on where it was.
+  defp track_all(state, updates, components) do
+    updates
+    |> Enum.reduce(%{state | updates: %{}, order: []}, &track(&2, &1, components))
+    |> Map.update!(:order, &Enum.reverse/1)
+  end
+
   # The components of the update's model that don't report its version yet,
   # less any already finished with this update_id. Each gets an entry, so a
   # status about it is known and it can be cancelled.
@@ -320,17 +322,6 @@ defmodule NervesHubLink.Extensions.Components.Updates do
       end)
 
     %{state | entries: entries}
-  end
-
-  # A component its update still names, but no longer in its `serials`: it
-  # has gone from the device, or reports the version some other way.
-  defp cancel_dropped_serials(state) do
-    cancel(state, "the component is up to date or no longer on the device", fn {id, serial} ->
-      case state.updates do
-        %{^id => update} -> serial not in update.serials
-        _updates -> false
-      end
-    end)
   end
 
   defp cancel_all_if(state, true, detail), do: cancel(state, detail, fn _key -> true end)

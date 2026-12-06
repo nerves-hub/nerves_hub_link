@@ -348,7 +348,9 @@ defmodule NervesHubLink.Client do
   @spec components_updates_available([NervesHubLink.Extensions.Components.Update.t()]) ::
           components_updates_available_response() | {:error, term()} | {:exit, term()}
   def components_updates_available(updates) do
-    if function_exported?(mod(), :components_updates_available, 1) do
+    # Loaded first: a client not yet loaded would otherwise have every
+    # component reported not_applicable, which is for good.
+    if Code.ensure_loaded?(mod()) and function_exported?(mod(), :components_updates_available, 1) do
       apply_wrap(mod(), :components_updates_available, [updates])
     else
       :unsupported
