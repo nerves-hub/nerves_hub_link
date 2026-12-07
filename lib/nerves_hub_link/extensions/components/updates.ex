@@ -46,9 +46,15 @@ defmodule NervesHubLink.Extensions.Components.Updates do
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
-  @doc "Take `components:target_versions`: the whole list, as NervesHub sent it."
-  @spec target_versions(list()) :: :ok
-  def target_versions(artifacts), do: cast({:target_versions, artifacts})
+  @doc """
+  Take `components:target_versions`: the whole list, as NervesHub sent it.
+
+  The list is parsed here, before it is sent on, so the message holds
+  `Update` structs, which leave `url` out when printed: a crash report shows
+  the last message, and a signed `url` mustn't reach the log.
+  """
+  @spec target_versions(term()) :: :ok
+  def target_versions(artifacts), do: cast({:target_versions, parse(artifacts)})
 
   @doc """
   Record a component's status and send it. Refused for a component the
@@ -118,8 +124,7 @@ defmodule NervesHubLink.Extensions.Components.Updates do
   end
 
   @impl GenServer
-  def handle_cast({:target_versions, artifacts}, state) do
-    updates = parse(artifacts)
+  def handle_cast({:target_versions, updates}, state) do
     ids = MapSet.new(updates, & &1.update_id)
     firmware_updating? = state.firmware_updating?.()
     components = Store.components()
@@ -244,10 +249,9 @@ defmodule NervesHubLink.Extensions.Components.Updates do
     |> Enum.uniq_by(& &1.update_id)
   end
 
-  defp parse(artifacts) do
+  defp parse(_artifacts) do
     Logger.warning(
-      "[NervesHubLink.Extensions.Components] ignoring target_versions: artifacts must be a list, " <>
-        "got #{inspect(artifacts, limit: 5)}"
+      "[NervesHubLink.Extensions.Components] ignoring target_versions: artifacts must be a list"
     )
 
     []

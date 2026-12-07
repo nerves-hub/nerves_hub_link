@@ -528,9 +528,10 @@ defmodule NervesHubLink.Extensions.Components do
   end
 
   def handle_event("target_versions", payload, state) do
+    # Only its keys: what it holds may carry signed URLs.
     Logger.warning(
-      "[#{inspect(__MODULE__)}] ignoring target_versions without artifacts: " <>
-        inspect(payload, limit: 5)
+      "[#{inspect(__MODULE__)}] ignoring target_versions without artifacts, got keys: " <>
+        inspect(if is_map(payload), do: Map.keys(payload), else: [])
     )
 
     {:noreply, state}
