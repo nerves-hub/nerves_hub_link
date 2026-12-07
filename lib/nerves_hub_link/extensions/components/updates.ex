@@ -433,12 +433,9 @@ defmodule NervesHubLink.Extensions.Components.Updates do
   defp plan(state, false) do
     updates =
       state.order
-      |> Enum.map(&Map.fetch!(state.updates, &1))
-      |> Enum.map(fn update ->
-        %{
-          update
-          | serials: Enum.reject(update.serials, &finished?(state, {update.update_id, &1}))
-        }
+      |> Enum.map(fn update_id ->
+        update = Map.fetch!(state.updates, update_id)
+        %{update | serials: Enum.reject(update.serials, &finished?(state, {update_id, &1}))}
       end)
       |> Enum.reject(&(&1.serials == []))
 

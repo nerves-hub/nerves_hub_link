@@ -260,7 +260,8 @@ defmodule NervesHubLink.Client do
   how each component goes with
   `NervesHubLink.Extensions.Components.report_update_status/4`, and return.
 
-  Called with the whole list every time NervesHub sends it, and with `[]`
+  Called with the whole list every time NervesHub sends it, again when the
+  device's components change which of them need an update, and with `[]`
   when the device starts updating its own firmware. Anything the installer was
   doing that isn't in the list any more is no longer wanted.
 
