@@ -213,6 +213,38 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest do
     end
   end
 
+  describe "keeping download urls out of the log" do
+    # A crash report prints the last message the process got, so the list
+    # is parsed before it is sent on, into structs that hide `url`.
+    test "the list reaches its process already parsed" do
+      pid = Process.whereis(Updates)
+      :ok = :sys.suspend(pid)
+
+      try do
+        Updates.target_versions([@probe_firmware])
+
+        {:messages, messages} = Process.info(pid, :messages)
+        assert [{:"$gen_cast", {:target_versions, [%Update{}]}}] = messages
+        refute inspect(messages) =~ "example.com"
+      after
+        :sys.resume(pid)
+      end
+    end
+
+    test "an event that can't be delivered is logged without its payload" do
+      {_result, log} =
+        with_log(fn ->
+          :ok =
+            Extensions.handle_event("nothing:target_versions", %{"artifacts" => [@probe_firmware]})
+
+          _ = :sys.get_state(Extensions)
+        end)
+
+      assert log =~ "Unhandled event"
+      refute log =~ "example.com"
+    end
+  end
+
   describe "the list NervesHub sends" do
     test "is handed to the installer, with the components that need each artifact" do
       at_version = put_in(@probe_b, [:versions, :firmware], "2.2.0")
