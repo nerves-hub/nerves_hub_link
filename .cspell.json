@@ -11,7 +11,7 @@
     }
   ],
   "dictionaries": ["elixir", "fhunleth-cspell-dictionary"],
-  "ignorePaths": ["**/*.yml", "mix.exs", "LICENSES", "CHANGELOG.md"],
+  "ignorePaths": [".github/renovate.json5", "**/*.yml", "mix.exs", "LICENSES", "CHANGELOG.md"],
   "words": [
     // Contributor names
     "arellano",
