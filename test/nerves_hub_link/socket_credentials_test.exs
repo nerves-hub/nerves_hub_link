@@ -1,0 +1,242 @@
+# SPDX-FileCopyrightText: 2026 Josh Kalderimis
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+defmodule NervesHubLink.SocketCredentialsTest do
+  @moduledoc """
+  Checks that the socket won't dial with credentials it can see are unusable,
+  and builds them again when they are, or when a handshake fails.
+
+  A device whose crypto chip didn't answer at boot used to dial with an empty
+  certificate until it rebooted, and the server could only log an alert from an
+  unknown device.
+  """
+
+  # async: false because the ScriptedConfigurator is registered by name, Mox is
+  # global for the socket process, and the alarms are the node's.
+  use ExUnit.Case, async: false
+
+  import Mox
+
+  alias NervesHubLink.Alarms
+  alias NervesHubLink.ClientMock
+  alias NervesHubLink.ClientStub
+  alias NervesHubLink.Configurator.Config
+  alias NervesHubLink.Socket
+  alias NervesHubLink.Support.ScriptedConfigurator
+  alias NervesHubLink.Support.TLSCredentials
+  alias Slipstream.Commands.OpenConnection
+
+  @wss URI.parse("wss://nh.test/socket/websocket")
+  # The test server's certificate names no host, so the device doesn't check
+  # it. Only the device's own certificate is under test.
+  @base_ssl [verify: :verify_none, versions: [:"tlsv1.2"]]
+  @unknown_ca {:error, %Mint.TransportError{reason: {:tls_alert, {:unknown_ca, ~c"Unknown CA"}}}}
+
+  setup :set_mox_global
+
+  setup do
+    stub_with(ClientMock, ClientStub)
+    stub(ClientMock, :connected, fn -> :ok end)
+    stub(ClientMock, :reconnect_backoff, fn -> [10] end)
+    stub(ClientMock, :firmware_validated?, fn -> true end)
+    stub(ClientMock, :firmware_auto_revert_detected?, fn -> false end)
+
+    on_exit(fn -> Alarms.clear_alarm(NervesHubLink.Disconnected) end)
+
+    %{creds: TLSCredentials.generate()}
+  end
+
+  describe "after a disconnect" do
+    test "builds the credentials again when the handshake failed, and reconnects with them",
+         %{creds: creds} do
+      rejected = TLSCredentials.generate()
+      start_supervised!({ScriptedConfigurator, [{:ssl, cert: creds.cert, key: creds.key}]})
+
+      {:ok, socket} =
+        Socket.handle_disconnect(
+          @unknown_ca,
+          disconnected_socket(cert: rejected.cert, key: rejected.key)
+        )
+
+      assert_received {:configurator_build, @base_ssl}
+      assert socket.assigns.config.ssl[:cert] == creds.cert
+
+      assert_receive {:__slipstream_command__, %OpenConnection{config: config}}
+      assert config.mint_opts[:transport_opts][:cert] == creds.cert
+    end
+
+    test "leaves the credentials alone when the connection closed for another reason",
+         %{creds: creds} do
+      start_supervised!({ScriptedConfigurator, [{:ssl, cert: "never used"}]})
+
+      {:ok, socket} =
+        Socket.handle_disconnect(
+          {:error, :closed},
+          disconnected_socket(cert: creds.cert, key: creds.key)
+        )
+
+      refute_received {:configurator_build, _ssl}
+      assert socket.assigns.config.ssl[:cert] == creds.cert
+      assert_receive {:__slipstream_command__, %OpenConnection{}}
+    end
+
+    test "waits instead of dialing while the credentials are unusable", %{creds: creds} do
+      start_supervised!({ScriptedConfigurator, [{:ssl, cert: ""}]})
+
+      {:ok, socket} =
+        Socket.handle_disconnect({:error, :closed}, disconnected_socket(cert: "", key: creds.key))
+
+      assert_received {:configurator_build, _ssl}
+      assert socket.assigns.credentials_timer
+      assert socket.assigns.credential_failures == 1
+
+      alarm = {NervesHubLink.Disconnected, [reason: {:unusable_credentials, {:cert, :empty}}]}
+      assert wait_until(fn -> alarm in Alarms.get_alarms() end)
+
+      assert_receive :retry_credentials
+      refute_receive {:__slipstream_command__, _command}, 100
+    end
+
+    test "reconnects once the credentials can be built", %{creds: creds} do
+      start_supervised!(
+        {ScriptedConfigurator, [{:ssl, cert: ""}, {:ssl, cert: creds.cert, key: creds.key}]}
+      )
+
+      {:ok, socket} =
+        Socket.handle_disconnect({:error, :closed}, disconnected_socket(cert: "", key: creds.key))
+
+      assert_receive :retry_credentials
+      {:noreply, socket} = Socket.handle_info(:retry_credentials, socket)
+
+      assert socket.assigns.credential_failures == 0
+      assert_receive {:__slipstream_command__, %OpenConnection{config: config}}
+      assert config.mint_opts[:transport_opts][:cert] == creds.cert
+    end
+
+    test "reconnects as before with a config build/0 didn't build", %{creds: creds} do
+      socket = disconnected_socket(cert: creds.cert, key: creds.key)
+      socket = put_in(socket.assigns.config.configurator, nil)
+
+      {:ok, _socket} = Socket.handle_disconnect(@unknown_ca, socket)
+
+      assert_receive {:__slipstream_command__, %OpenConnection{config: config}}
+      assert config.mint_opts[:transport_opts][:cert] == creds.cert
+    end
+  end
+
+  describe "with a server that asks for the device's certificate" do
+    test "never dials with an empty certificate, and connects once it's built", %{creds: creds} do
+      port = tls_listener(creds.server)
+
+      # The chip doesn't answer at boot, nor the first time it's asked again.
+      start_supervised!(
+        {ScriptedConfigurator, [{:ssl, cert: ""}, {:ssl, cert: creds.cert, key: creds.key}]}
+      )
+
+      start_socket(port, cert: "", key: creds.key)
+
+      assert_receive {:tls_handshake, result}, 5_000
+      assert result == {:ok, creds.cert}
+    end
+
+    test "builds the credentials again after the server refuses them", %{creds: creds} do
+      rejected = TLSCredentials.generate()
+      port = tls_listener(creds.server)
+      start_supervised!({ScriptedConfigurator, [{:ssl, cert: creds.cert, key: creds.key}]})
+
+      start_socket(port, cert: rejected.cert, key: rejected.key)
+
+      assert_receive {:tls_handshake, {:error, _reason}}, 5_000
+      assert_receive {:tls_handshake, {:ok, peer_cert}}, 5_000
+      assert peer_cert == creds.cert
+    end
+  end
+
+  defp config(ssl, url) do
+    %Config{
+      base_ssl: @base_ssl,
+      configurator: ScriptedConfigurator,
+      connect_wait_for_network: false,
+      data_path: System.tmp_dir!(),
+      params: %{},
+      rejoin_after: [1_000],
+      remote_iex: false,
+      socket: [url: url, reconnect_after_msec: [10]],
+      ssl: @base_ssl ++ ssl
+    }
+  end
+
+  defp disconnected_socket(ssl) do
+    config = config(ssl, @wss)
+
+    %Slipstream.Socket{
+      socket_pid: self(),
+      channel_config: %Slipstream.Configuration{
+        uri: @wss,
+        headers: [],
+        mint_opts: Socket.mint_opts(config)
+      },
+      assigns: %{config: config, asleep: false, credential_failures: 0, credentials_timer: nil}
+    }
+  end
+
+  defp start_socket(port, ssl) do
+    config = config(ssl, URI.parse("wss://localhost:#{port}/socket/websocket"))
+
+    start_supervised!(%{
+      id: Socket,
+      start: {Socket, :start_link, [config, [name: Socket]]}
+    })
+  end
+
+  # Reports every handshake to the test: the certificate the device sent, or
+  # why it failed.
+  defp tls_listener(server_opts) do
+    opts =
+      server_opts ++
+        [
+          verify: :verify_peer,
+          fail_if_no_peer_cert: true,
+          versions: [:"tlsv1.2"],
+          reuseaddr: true,
+          active: false
+        ]
+
+    {:ok, listener} = :ssl.listen(0, opts)
+    {:ok, {_address, port}} = :ssl.sockname(listener)
+
+    test_pid = self()
+    spawn_link(fn -> accept_loop(listener, test_pid, []) end)
+    on_exit(fn -> :ssl.close(listener) end)
+
+    port
+  end
+
+  defp accept_loop(listener, test_pid, open) do
+    with {:ok, transport} <- :ssl.transport_accept(listener) do
+      case :ssl.handshake(transport, 5_000) do
+        {:ok, socket} ->
+          send(test_pid, {:tls_handshake, :ssl.peercert(socket)})
+          accept_loop(listener, test_pid, [socket | open])
+
+        {:error, reason} ->
+          send(test_pid, {:tls_handshake, {:error, reason}})
+          accept_loop(listener, test_pid, open)
+      end
+    end
+  end
+
+  # Alarms are handled asynchronously, so a single read races with the socket.
+  defp wait_until(fun, timeout \\ 500)
+  defp wait_until(fun, timeout) when timeout <= 0, do: fun.()
+
+  defp wait_until(fun, timeout) do
+    if fun.() do
+      true
+    else
+      Process.sleep(10)
+      wait_until(fun, timeout - 10)
+    end
+  end
+end

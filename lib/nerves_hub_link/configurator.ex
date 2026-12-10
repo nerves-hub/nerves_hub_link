@@ -19,6 +19,21 @@ defmodule NervesHubLink.Configurator do
 
   If you want to control the firmware updates look at `NervesHubLink.Client`
   instead.
+
+  ## When the credentials can't be built
+
+  The hardware holding a device's certificate and key doesn't always answer:
+  a crypto chip that's busy at boot, a TPM still initializing. A configurator
+  that can't build them returns `{:error, reason}` from `c:build/1`, or raises,
+  and NervesHubLink carries on without them rather than stopping.
+
+  The socket checks the credentials before every connection attempt with
+  `check_credentials/1`, and won't dial with ones it can see are unusable, such
+  as an empty `:cert`. When they are, or when an attempt fails in its TLS
+  handshake, it builds them again with `refresh_credentials/1`, and waits the
+  reconnect backoff between tries. So `c:build/1` may run more than once, and
+  has to be safe to run again. A configurator that can rebuild its credentials
+  more cheaply than with `c:build/1` can implement `c:refresh/1`.
   """
 
   alias __MODULE__.Config
@@ -37,7 +52,9 @@ defmodule NervesHubLink.Configurator do
     """
 
     defstruct archive_public_keys: [],
+              base_ssl: [],
               compress: true,
+              configurator: nil,
               connect: true,
               connect_wait_for_network: true,
               data_path: "/data/nerves-hub",
@@ -66,9 +83,16 @@ defmodule NervesHubLink.Configurator do
               tpm: [],
               updater: StreamingUpdater
 
+    @typedoc """
+    `:configurator` is the module that built the config, and `:base_ssl` the
+    SSL options as they were before it added credentials. `build/0` sets both,
+    so the credentials can be built again from where it started.
+    """
     @type t() :: %__MODULE__{
             archive_public_keys: [binary()],
+            base_ssl: [:ssl.tls_client_option()],
             compress: boolean(),
+            configurator: module() | nil,
             connect: boolean(),
             connect_wait_for_network: boolean(),
             data_path: Path.t(),
@@ -98,20 +122,193 @@ defmodule NervesHubLink.Configurator do
           }
   end
 
-  @callback build(%Config{}) :: Config.t()
+  @doc """
+  Builds the config, adding whatever the device authenticates with.
+
+  Return `{:error, reason}` when the credentials can't be built yet. This may
+  be called again, before a later connection attempt, so it has to be safe to
+  repeat. See "When the credentials can't be built" above.
+  """
+  @callback build(Config.t()) :: Config.t() | {:error, reason :: term()}
+
+  @doc """
+  Builds the credentials again, before a connection attempt, when they were
+  unusable or the last attempt failed in its TLS handshake.
+
+  Optional. Without it, `c:build/1` runs again from the SSL options as they
+  were before it added credentials. Only the `:ssl` options of the result are
+  used.
+  """
+  @callback refresh(Config.t()) :: Config.t() | {:error, reason :: term()}
+
+  @optional_callbacks refresh: 1
 
   @fwup_devpath "nerves_fw_devpath"
 
   @spec build :: Config.t()
   def build() do
     configurator = fetch_configurator()
+    base = base_config()
 
-    base_config()
-    |> configurator.build()
+    base
+    |> run_configurator(configurator)
+    |> Map.merge(%{configurator: configurator, base_ssl: base.ssl})
     |> add_socket_opts()
     |> add_fwup_public_keys()
     |> add_archive_public_keys()
   end
+
+  # A configurator that can't build the credentials yet leaves them out rather
+  # than stopping NervesHubLink. The socket won't dial without them, and builds
+  # them again before each attempt until they work.
+  defp run_configurator(base, configurator) do
+    case call_configurator(configurator, :build, base) do
+      {:ok, config} ->
+        config
+
+      {:error, reason} ->
+        Logger.error(
+          "[NervesHubLink] #{inspect(configurator)} couldn't build the connection's credentials, trying again before connecting: #{inspect(reason)}"
+        )
+
+        base
+    end
+  end
+
+  @doc """
+  Builds the connection's credentials again.
+
+  The socket calls this before a connection attempt when the credentials are
+  unusable, or when the last attempt failed in its TLS handshake. It calls the
+  configurator's `c:refresh/1` if it has one. Otherwise it runs the
+  configurator's `c:build/1` again, from the SSL options as they were before the
+  configurator added anything.
+
+  Only the SSL options of the result are taken. The rest of the config may have
+  changed since NervesHubLink started (public keys NervesHub sent, for
+  example), and stays as it is.
+
+  Returns `{:error, :no_configurator}` for a config `build/0` didn't build,
+  such as one passed to `NervesHubLink.Supervisor` directly.
+  """
+  @spec refresh_credentials(Config.t()) :: {:ok, Config.t()} | {:error, term()}
+  def refresh_credentials(%Config{configurator: nil}), do: {:error, :no_configurator}
+
+  def refresh_credentials(%Config{configurator: configurator} = config) do
+    result =
+      if Code.ensure_loaded?(configurator) and function_exported?(configurator, :refresh, 1) do
+        call_configurator(configurator, :refresh, config)
+      else
+        call_configurator(configurator, :build, %{config | ssl: config.base_ssl})
+      end
+
+    with {:ok, %Config{ssl: ssl}} <- result do
+      {:ok, put_ssl(config, ssl)}
+    end
+  end
+
+  # A configurator talks to hardware, so whatever goes wrong in it is an
+  # error to try again later, not a crash.
+  defp call_configurator(configurator, function, config) do
+    case apply(configurator, function, [config]) do
+      %Config{} = config -> {:ok, config}
+      {:error, _reason} = error -> error
+      other -> {:error, {:unexpected_return, other}}
+    end
+  rescue
+    exception -> {:error, exception}
+  catch
+    :exit, reason -> {:error, {:exit, reason}}
+  end
+
+  # The socket's transport options carry a copy of the SSL options; see
+  # add_socket_opts/1.
+  defp put_ssl(config, ssl) do
+    transport_opts =
+      (config.socket[:transport_opts] || [])
+      |> Keyword.put(:socket_opts, ssl)
+
+    %{config | ssl: ssl, socket: Keyword.put(config.socket, :transport_opts, transport_opts)}
+  end
+
+  @doc """
+  Checks that the config's credentials are ones a TLS connection can use.
+
+  `:ssl` accepts options it can't use, such as an empty `:cert`, and only fails
+  in the handshake, where the server sees no more than an alert and can't tell
+  which device it was. This catches what can be seen without the network: a
+  certificate that's missing, empty or doesn't decode, a key that's missing or
+  empty, and a `:certfile` or `:keyfile` that doesn't exist or is empty.
+
+  It doesn't check dates, since a device's clock may be wrong until it syncs,
+  or whether the key matches the certificate, which a key held in hardware can
+  only show by signing. A connection that isn't over TLS, or that's signed with
+  a shared secret instead, has nothing to check.
+  """
+  @spec check_credentials(Config.t()) :: :ok | {:error, term()}
+  def check_credentials(%Config{socket: socket, ssl: ssl}) do
+    cond do
+      not tls?(socket[:url]) -> :ok
+      List.keymember?(socket[:headers] || [], "x-nh-signature", 0) -> :ok
+      ssl[:certs_keys] not in [nil, []] -> :ok
+      true -> with :ok <- check_cert(ssl), do: check_key(ssl)
+    end
+  end
+
+  defp tls?(%URI{scheme: scheme}), do: scheme == "wss"
+  defp tls?(url) when is_binary(url), do: tls?(URI.parse(url))
+  defp tls?(_url), do: false
+
+  defp check_cert(ssl) do
+    cond do
+      Keyword.has_key?(ssl, :cert) -> check_cert_der(ssl[:cert])
+      Keyword.has_key?(ssl, :certfile) -> check_file(:certfile, ssl[:certfile])
+      true -> {:error, :no_cert}
+    end
+  end
+
+  defp check_cert_der(nil), do: {:error, :no_cert}
+  defp check_cert_der(empty) when empty in ["", []], do: {:error, {:cert, :empty}}
+
+  defp check_cert_der(ders) when is_list(ders) do
+    Enum.find_value(ders, :ok, fn der ->
+      with :ok <- check_cert_der(der), do: nil
+    end)
+  end
+
+  defp check_cert_der(der) when is_binary(der) do
+    _ = :public_key.pkix_decode_cert(der, :plain)
+    :ok
+  rescue
+    _error -> {:error, {:cert, :undecodable}}
+  end
+
+  defp check_cert_der(_other), do: {:error, {:cert, :undecodable}}
+
+  defp check_key(ssl) do
+    cond do
+      Keyword.has_key?(ssl, :key) -> check_key_value(ssl[:key])
+      Keyword.has_key?(ssl, :keyfile) -> check_file(:keyfile, ssl[:keyfile])
+      true -> {:error, :no_key}
+    end
+  end
+
+  defp check_key_value(nil), do: {:error, :no_key}
+  defp check_key_value({_type, ""}), do: {:error, {:key, :empty}}
+  # A key held in an engine, or behind a sign_fun, can only be checked by
+  # using it, so anything else is left to :ssl.
+  defp check_key_value(_key), do: :ok
+
+  defp check_file(option, path) when is_binary(path) or is_list(path) do
+    case File.stat(path) do
+      {:ok, %File.Stat{type: :regular, size: size}} when size > 0 -> :ok
+      {:ok, %File.Stat{type: :regular}} -> {:error, {option, :empty}}
+      {:ok, %File.Stat{type: type}} -> {:error, {option, type}}
+      {:error, reason} -> {:error, {option, reason}}
+    end
+  end
+
+  defp check_file(option, _path), do: {:error, {option, :invalid}}
 
   @spec fetch_configurator :: atom()
   def fetch_configurator() do
