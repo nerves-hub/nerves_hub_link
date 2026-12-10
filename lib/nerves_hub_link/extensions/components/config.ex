@@ -10,6 +10,7 @@ defmodule NervesHubLink.Extensions.Components.Config do
   #     config :nerves_hub_link,
   #       components: [
   #         refresher: MyApp.ComponentRefresher,
+  #         installer: MyApp.ComponentUpdater,
   #         refresh_timeout_seconds: 30,
   #         max_readings: 600
   #       ]
@@ -32,13 +33,29 @@ defmodule NervesHubLink.Extensions.Components.Config do
   """
   @type refresher() :: :client | module() | {module(), atom(), list()}
 
+  @typedoc """
+  What takes the updates a release wants on the device's components: the
+  configured `NervesHubLink.Client`, a module implementing
+  `NervesHubLink.Extensions.Components.Installer`, or an MFA.
+  """
+  @type installer() :: :client | module() | {module(), atom(), list()}
+
   @doc """
   What to call when NervesHub asks for the device's components. The client
   unless `refresher` says otherwise.
   """
   @spec refresher() :: refresher()
-  def refresher() do
-    case Keyword.get(config(), :refresher) do
+  def refresher(), do: callable(:refresher)
+
+  @doc """
+  What to hand the updates NervesHub sends for the device's components. The
+  client unless `installer` says otherwise.
+  """
+  @spec installer() :: installer()
+  def installer(), do: callable(:installer)
+
+  defp callable(option) do
+    case Keyword.get(config(), option) do
       nil ->
         :client
 
@@ -51,7 +68,7 @@ defmodule NervesHubLink.Extensions.Components.Config do
 
       other ->
         Logger.warning(
-          "[NervesHubLink.Extensions.Components] ignoring refresher #{inspect(other)}: " <>
+          "[NervesHubLink.Extensions.Components] ignoring #{option} #{inspect(other)}: " <>
             "expected a module or {module, function, args}; using the client"
         )
 

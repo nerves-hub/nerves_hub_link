@@ -17,6 +17,7 @@ defmodule NervesHubLink.Client do
   - `c:archive_available/1` - an archive is available to download from NervesHub
   - `c:archive_ready/2` - an archive has been downloaded and is available for use
   - `c:components_sync/1` - NervesHub asked for the device's components
+  - `c:components_updates_available/1` - NervesHub sent the updates a release wants on the device's components
   - `c:connected/0` - a connection to NervesHub has been established
   - `c:firmware_auto_revert_detected?/0` - checks if a firmware revert occurred
   - `c:firmware_validated?/0` - checks if the current firmware has been validated
@@ -100,6 +101,9 @@ defmodule NervesHubLink.Client do
           :ok
           | {:ok, [NervesHubLink.Extensions.Components.Component.input()]}
           | {:error, term()}
+
+  @typedoc "Supported responses from `components_updates_available/1`"
+  @type components_updates_available_response :: :ok | :unsupported
 
   @typedoc "Firmware update progress, completion or error report"
   @type fwup_message ::
@@ -245,8 +249,37 @@ defmodule NervesHubLink.Client do
   """
   @callback components_sync(opts :: [refresh: boolean()]) :: components_sync_response()
 
+  @doc """
+  Called with the updates a release wants on the device's components, if the
+  `NervesHubLink.Extensions.Components` extension is enabled.
+
+  A deployment release can carry artifacts for component models alongside the
+  device's firmware. Each `NervesHubLink.Extensions.Components.Update` is one
+  of them, with the components on this device that still need it in
+  `serials`. Start installing them in the order that suits the device, report
+  how each component goes with
+  `NervesHubLink.Extensions.Components.report_update_status/4`, and return.
+
+  Called with the whole list every time NervesHub sends it, again when the
+  device's components change which of them need an update, and with `[]`
+  when the device starts updating its own firmware. Anything the installer was
+  doing that isn't in the list any more is no longer wanted.
+
+  Return `:ok`, or `:unsupported` if the device can't install anything, and
+  every component named is reported to NervesHub as `not_applicable`. The
+  default returns `:unsupported`.
+
+  See `NervesHubLink.Extensions.Components.Installer` for what an installer
+  has to do, and for installing from something other than the client.
+  """
+  @callback components_updates_available(
+              updates :: [NervesHubLink.Extensions.Components.Update.t()]
+            ) ::
+              components_updates_available_response()
+
   @optional_callbacks [
     components_sync: 1,
+    components_updates_available: 1,
     connected: 0,
     firmware_auto_revert_detected?: 0,
     firmware_validated?: 0,
@@ -306,6 +339,22 @@ defmodule NervesHubLink.Client do
       apply_wrap(mod(), :components_sync, [opts])
     else
       :ok
+    end
+  end
+
+  @doc """
+  Calls `c:components_updates_available/1` on the configured client, or returns
+  `:unsupported` for a client that doesn't implement it.
+  """
+  @spec components_updates_available([NervesHubLink.Extensions.Components.Update.t()]) ::
+          components_updates_available_response() | {:error, term()} | {:exit, term()}
+  def components_updates_available(updates) do
+    # Loaded first: a client not yet loaded would otherwise have every
+    # component reported not_applicable, which is for good.
+    if Code.ensure_loaded?(mod()) and function_exported?(mod(), :components_updates_available, 1) do
+      apply_wrap(mod(), :components_updates_available, [updates])
+    else
+      :unsupported
     end
   end
 
@@ -579,9 +628,13 @@ defmodule NervesHubLink.Client do
       @impl NervesHubLink.Client
       def components_sync(_opts), do: :ok
 
+      @impl NervesHubLink.Client
+      def components_updates_available(_updates), do: :unsupported
+
       defoverridable archive_available: 1,
                      archive_ready: 2,
                      components_sync: 1,
+                     components_updates_available: 1,
                      handle_error: 1,
                      handle_fwup_message: 1,
                      identify: 0,
