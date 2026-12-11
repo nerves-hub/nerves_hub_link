@@ -270,8 +270,8 @@ defmodule NervesHubLink.Configurator do
   defp check_cert_der(nil), do: {:error, :no_cert}
   defp check_cert_der(empty) when empty in ["", []], do: {:error, {:cert, :empty}}
 
-  defp check_cert_der(ders) when is_list(ders) do
-    Enum.find_value(ders, :ok, fn der ->
+  defp check_cert_der(certs) when is_list(certs) do
+    Enum.find_value(certs, :ok, fn der ->
       with :ok <- check_cert_der(der), do: nil
     end)
   end

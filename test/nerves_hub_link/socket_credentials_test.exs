@@ -44,14 +44,17 @@ defmodule NervesHubLink.SocketCredentialsTest do
 
     on_exit(fn -> Alarms.clear_alarm(NervesHubLink.Disconnected) end)
 
-    %{creds: TLSCredentials.generate()}
+    %{credentials: TLSCredentials.generate()}
   end
 
   describe "after a disconnect" do
     test "builds the credentials again when the handshake failed, and reconnects with them",
-         %{creds: creds} do
+         %{credentials: credentials} do
       rejected = TLSCredentials.generate()
-      start_supervised!({ScriptedConfigurator, [{:ssl, cert: creds.cert, key: creds.key}]})
+
+      start_supervised!(
+        {ScriptedConfigurator, [{:ssl, cert: credentials.cert, key: credentials.key}]}
+      )
 
       {:ok, socket} =
         Socket.handle_disconnect(
@@ -60,32 +63,37 @@ defmodule NervesHubLink.SocketCredentialsTest do
         )
 
       assert_received {:configurator_build, @base_ssl}
-      assert socket.assigns.config.ssl[:cert] == creds.cert
+      assert socket.assigns.config.ssl[:cert] == credentials.cert
 
       assert_receive {:__slipstream_command__, %OpenConnection{config: config}}
-      assert config.mint_opts[:transport_opts][:cert] == creds.cert
+      assert config.mint_opts[:transport_opts][:cert] == credentials.cert
     end
 
     test "leaves the credentials alone when the connection closed for another reason",
-         %{creds: creds} do
+         %{credentials: credentials} do
       start_supervised!({ScriptedConfigurator, [{:ssl, cert: "never used"}]})
 
       {:ok, socket} =
         Socket.handle_disconnect(
           {:error, :closed},
-          disconnected_socket(cert: creds.cert, key: creds.key)
+          disconnected_socket(cert: credentials.cert, key: credentials.key)
         )
 
       refute_received {:configurator_build, _ssl}
-      assert socket.assigns.config.ssl[:cert] == creds.cert
+      assert socket.assigns.config.ssl[:cert] == credentials.cert
       assert_receive {:__slipstream_command__, %OpenConnection{}}
     end
 
-    test "waits instead of dialing while the credentials are unusable", %{creds: creds} do
+    test "waits instead of dialing while the credentials are unusable", %{
+      credentials: credentials
+    } do
       start_supervised!({ScriptedConfigurator, [{:ssl, cert: ""}]})
 
       {:ok, socket} =
-        Socket.handle_disconnect({:error, :closed}, disconnected_socket(cert: "", key: creds.key))
+        Socket.handle_disconnect(
+          {:error, :closed},
+          disconnected_socket(cert: "", key: credentials.key)
+        )
 
       assert_received {:configurator_build, _ssl}
       assert socket.assigns.credentials_timer
@@ -98,58 +106,68 @@ defmodule NervesHubLink.SocketCredentialsTest do
       refute_receive {:__slipstream_command__, _command}, 100
     end
 
-    test "reconnects once the credentials can be built", %{creds: creds} do
+    test "reconnects once the credentials can be built", %{credentials: credentials} do
       start_supervised!(
-        {ScriptedConfigurator, [{:ssl, cert: ""}, {:ssl, cert: creds.cert, key: creds.key}]}
+        {ScriptedConfigurator,
+         [{:ssl, cert: ""}, {:ssl, cert: credentials.cert, key: credentials.key}]}
       )
 
       {:ok, socket} =
-        Socket.handle_disconnect({:error, :closed}, disconnected_socket(cert: "", key: creds.key))
+        Socket.handle_disconnect(
+          {:error, :closed},
+          disconnected_socket(cert: "", key: credentials.key)
+        )
 
       assert_receive :retry_credentials
       {:noreply, socket} = Socket.handle_info(:retry_credentials, socket)
 
       assert socket.assigns.credential_failures == 0
       assert_receive {:__slipstream_command__, %OpenConnection{config: config}}
-      assert config.mint_opts[:transport_opts][:cert] == creds.cert
+      assert config.mint_opts[:transport_opts][:cert] == credentials.cert
     end
 
-    test "reconnects as before with a config build/0 didn't build", %{creds: creds} do
-      socket = disconnected_socket(cert: creds.cert, key: creds.key)
+    test "reconnects as before with a config build/0 didn't build", %{credentials: credentials} do
+      socket = disconnected_socket(cert: credentials.cert, key: credentials.key)
       socket = put_in(socket.assigns.config.configurator, nil)
 
       {:ok, _socket} = Socket.handle_disconnect(@unknown_ca, socket)
 
       assert_receive {:__slipstream_command__, %OpenConnection{config: config}}
-      assert config.mint_opts[:transport_opts][:cert] == creds.cert
+      assert config.mint_opts[:transport_opts][:cert] == credentials.cert
     end
   end
 
   describe "with a server that asks for the device's certificate" do
-    test "never dials with an empty certificate, and connects once it's built", %{creds: creds} do
-      port = tls_listener(creds.server)
+    test "never dials with an empty certificate, and connects once it's built", %{
+      credentials: credentials
+    } do
+      port = tls_listener(credentials.server)
 
       # The chip doesn't answer at boot, nor the first time it's asked again.
       start_supervised!(
-        {ScriptedConfigurator, [{:ssl, cert: ""}, {:ssl, cert: creds.cert, key: creds.key}]}
+        {ScriptedConfigurator,
+         [{:ssl, cert: ""}, {:ssl, cert: credentials.cert, key: credentials.key}]}
       )
 
-      start_socket(port, cert: "", key: creds.key)
+      start_socket(port, cert: "", key: credentials.key)
 
       assert_receive {:tls_handshake, result}, 5_000
-      assert result == {:ok, creds.cert}
+      assert result == {:ok, credentials.cert}
     end
 
-    test "builds the credentials again after the server refuses them", %{creds: creds} do
+    test "builds the credentials again after the server refuses them", %{credentials: credentials} do
       rejected = TLSCredentials.generate()
-      port = tls_listener(creds.server)
-      start_supervised!({ScriptedConfigurator, [{:ssl, cert: creds.cert, key: creds.key}]})
+      port = tls_listener(credentials.server)
+
+      start_supervised!(
+        {ScriptedConfigurator, [{:ssl, cert: credentials.cert, key: credentials.key}]}
+      )
 
       start_socket(port, cert: rejected.cert, key: rejected.key)
 
       assert_receive {:tls_handshake, {:error, _reason}}, 5_000
       assert_receive {:tls_handshake, {:ok, peer_cert}}, 5_000
-      assert peer_cert == creds.cert
+      assert peer_cert == credentials.cert
     end
   end
 

@@ -20,53 +20,60 @@ defmodule NervesHubLink.ConfiguratorCredentialsTest do
 
   describe "check_credentials/1" do
     setup do
-      %{creds: TLSCredentials.generate()}
+      %{credentials: TLSCredentials.generate()}
     end
 
-    test "accepts a certificate and key that decode", %{creds: creds} do
-      assert :ok = Configurator.check_credentials(tls_config(cert: creds.cert, key: creds.key))
+    test "accepts a certificate and key that decode", %{credentials: credentials} do
+      assert :ok =
+               Configurator.check_credentials(
+                 tls_config(cert: credentials.cert, key: credentials.key)
+               )
     end
 
-    test "accepts a certificate chain", %{creds: creds} do
-      config = tls_config(cert: [creds.cert, creds.cert], key: creds.key)
+    test "accepts a certificate chain", %{credentials: credentials} do
+      config = tls_config(cert: [credentials.cert, credentials.cert], key: credentials.key)
       assert :ok = Configurator.check_credentials(config)
     end
 
-    test "refuses an empty certificate", %{creds: creds} do
+    test "refuses an empty certificate", %{credentials: credentials} do
       assert {:error, {:cert, :empty}} =
-               Configurator.check_credentials(tls_config(cert: "", key: creds.key))
+               Configurator.check_credentials(tls_config(cert: "", key: credentials.key))
     end
 
-    test "refuses a chain with an empty certificate in it", %{creds: creds} do
+    test "refuses a chain with an empty certificate in it", %{credentials: credentials} do
       assert {:error, {:cert, :empty}} =
-               Configurator.check_credentials(tls_config(cert: [creds.cert, ""], key: creds.key))
+               Configurator.check_credentials(
+                 tls_config(cert: [credentials.cert, ""], key: credentials.key)
+               )
     end
 
-    test "refuses a certificate that doesn't decode", %{creds: creds} do
+    test "refuses a certificate that doesn't decode", %{credentials: credentials} do
       assert {:error, {:cert, :undecodable}} =
-               Configurator.check_credentials(tls_config(cert: "ima cert!", key: creds.key))
+               Configurator.check_credentials(tls_config(cert: "ima cert!", key: credentials.key))
     end
 
-    test "refuses a missing certificate", %{creds: creds} do
-      assert {:error, :no_cert} = Configurator.check_credentials(tls_config(key: creds.key))
+    test "refuses a missing certificate", %{credentials: credentials} do
+      assert {:error, :no_cert} = Configurator.check_credentials(tls_config(key: credentials.key))
 
       assert {:error, :no_cert} =
-               Configurator.check_credentials(tls_config(cert: nil, key: creds.key))
+               Configurator.check_credentials(tls_config(cert: nil, key: credentials.key))
     end
 
-    test "refuses an empty or missing key", %{creds: creds} do
+    test "refuses an empty or missing key", %{credentials: credentials} do
       assert {:error, {:key, :empty}} =
                Configurator.check_credentials(
-                 tls_config(cert: creds.cert, key: {:ECPrivateKey, ""})
+                 tls_config(cert: credentials.cert, key: {:ECPrivateKey, ""})
                )
 
-      assert {:error, :no_key} = Configurator.check_credentials(tls_config(cert: creds.cert))
+      assert {:error, :no_key} =
+               Configurator.check_credentials(tls_config(cert: credentials.cert))
     end
 
-    test "leaves a key held in hardware to :ssl", %{creds: creds} do
+    test "leaves a key held in hardware to :ssl", %{credentials: credentials} do
       engine_key = %{algorithm: :ecdsa, engine: make_ref(), key_id: "pkcs11:object=device"}
 
-      assert :ok = Configurator.check_credentials(tls_config(cert: creds.cert, key: engine_key))
+      assert :ok =
+               Configurator.check_credentials(tls_config(cert: credentials.cert, key: engine_key))
     end
 
     @tag :tmp_dir
@@ -108,18 +115,20 @@ defmodule NervesHubLink.ConfiguratorCredentialsTest do
 
   describe "refresh_credentials/1" do
     setup do
-      %{creds: TLSCredentials.generate()}
+      %{credentials: TLSCredentials.generate()}
     end
 
     test "builds the credentials again from the SSL options before the configurator's", %{
-      creds: creds
+      credentials: credentials
     } do
-      start_supervised!({ScriptedConfigurator, [{:ssl, cert: creds.cert, key: creds.key}]})
+      start_supervised!(
+        {ScriptedConfigurator, [{:ssl, cert: credentials.cert, key: credentials.key}]}
+      )
 
       base_ssl = [verify: :verify_peer, versions: [:"tlsv1.2"]]
 
       config = %{
-        tls_config(base_ssl ++ [cert: "", key: creds.key])
+        tls_config(base_ssl ++ [cert: "", key: credentials.key])
         | configurator: ScriptedConfigurator,
           base_ssl: base_ssl,
           fwup_public_keys: ["sent by NervesHub"]
@@ -128,7 +137,7 @@ defmodule NervesHubLink.ConfiguratorCredentialsTest do
       assert {:ok, refreshed} = Configurator.refresh_credentials(config)
 
       assert_received {:configurator_build, ^base_ssl}
-      assert refreshed.ssl[:cert] == creds.cert
+      assert refreshed.ssl[:cert] == credentials.cert
       assert refreshed.ssl[:verify] == :verify_peer
       # The socket's copy of the SSL options follows them.
       assert refreshed.socket[:transport_opts][:socket_opts] == refreshed.ssl
@@ -137,17 +146,17 @@ defmodule NervesHubLink.ConfiguratorCredentialsTest do
       assert refreshed.socket[:url] == @wss
     end
 
-    test "uses the configurator's refresh/1 when it has one", %{creds: creds} do
+    test "uses the configurator's refresh/1 when it has one", %{credentials: credentials} do
       config = %{
         tls_config(cert: "")
         | configurator: __MODULE__.RefreshingConfigurator,
           base_ssl: [verify: :verify_peer]
       }
 
-      Process.put(:refresh_cert, creds.cert)
+      Process.put(:refresh_cert, credentials.cert)
 
       assert {:ok, refreshed} = Configurator.refresh_credentials(config)
-      assert refreshed.ssl[:cert] == creds.cert
+      assert refreshed.ssl[:cert] == credentials.cert
       assert_received :refresh_called
     end
 
