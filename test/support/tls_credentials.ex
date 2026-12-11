@@ -29,4 +29,16 @@ defmodule NervesHubLink.Support.TLSCredentials do
       server: data.server_config
     }
   end
+
+  @doc """
+  A device's certificate and key in one PEM file's contents, as a `certfile`
+  given without a `keyfile` holds them.
+  """
+  @spec pem(%{cert: binary(), key: {atom(), binary()}}) :: binary()
+  def pem(%{cert: cert, key: {key_type, key_der}}) do
+    :public_key.pem_encode([
+      {:Certificate, cert, :not_encrypted},
+      {key_type, key_der, :not_encrypted}
+    ])
+  end
 end

@@ -238,7 +238,8 @@ defmodule NervesHubLink.Configurator do
   in the handshake, where the server sees no more than an alert and can't tell
   which device it was. This catches what can be seen without the network: a
   certificate that's missing, empty or doesn't decode, a key that's missing or
-  empty, and a `:certfile` or `:keyfile` that doesn't exist or is empty.
+  empty, and a `:certfile` or `:keyfile` that doesn't exist or is empty. As
+  `:ssl` does, it takes a `:certfile` with no key given to hold the key too.
 
   It doesn't check dates, since a device's clock may be wrong until it syncs,
   or whether the key matches the certificate, which a key held in hardware can
@@ -289,6 +290,9 @@ defmodule NervesHubLink.Configurator do
     cond do
       Keyword.has_key?(ssl, :key) -> check_key_value(ssl[:key])
       Keyword.has_key?(ssl, :keyfile) -> check_file(:keyfile, ssl[:keyfile])
+      # Given neither, :ssl reads the key from the certificate's file, which
+      # check_cert/1 has already checked.
+      Keyword.has_key?(ssl, :certfile) -> :ok
       true -> {:error, :no_key}
     end
   end

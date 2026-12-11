@@ -97,6 +97,20 @@ defmodule NervesHubLink.ConfiguratorCredentialsTest do
                Configurator.check_credentials(tls_config(certfile: cert_path, keyfile: key_path))
     end
 
+    @tag :tmp_dir
+    test "takes a certificate file with no key given to hold the key, as :ssl does", %{
+      credentials: credentials,
+      tmp_dir: dir
+    } do
+      path = Path.join(dir, "device.pem")
+      File.write!(path, TLSCredentials.pem(credentials))
+
+      assert :ok = Configurator.check_credentials(tls_config(certfile: path))
+
+      assert {:error, {:certfile, :enoent}} =
+               Configurator.check_credentials(tls_config(certfile: Path.join(dir, "missing.pem")))
+    end
+
     test "accepts certs_keys" do
       config = tls_config(certs_keys: [%{certfile: "/nowhere", keyfile: "/nowhere"}])
       assert :ok = Configurator.check_credentials(config)

@@ -169,6 +169,23 @@ defmodule NervesHubLink.SocketCredentialsTest do
       assert_receive {:tls_handshake, {:ok, peer_cert}}, 5_000
       assert peer_cert == credentials.cert
     end
+
+    @tag :tmp_dir
+    test "connects with the certificate and key in one file", %{
+      credentials: credentials,
+      tmp_dir: dir
+    } do
+      port = tls_listener(credentials.server)
+      path = Path.join(dir, "device.pem")
+      File.write!(path, TLSCredentials.pem(credentials))
+      start_supervised!({ScriptedConfigurator, [{:error, :not_needed}]})
+
+      start_socket(port, certfile: path)
+
+      assert_receive {:tls_handshake, result}, 5_000
+      assert result == {:ok, credentials.cert}
+      refute_received {:configurator_build, _ssl}
+    end
   end
 
   defp config(ssl, url) do
