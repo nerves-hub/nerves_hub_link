@@ -965,9 +965,9 @@ defmodule NervesHubLink.Socket do
   end
 
   defp wait_for_credentials(socket, reason) do
-    failures = Map.get(socket.assigns, :credential_failures, 0)
+    attempts = Map.get(socket.assigns, :credential_failures, 0) + 1
     backoff = Client.reconnect_backoff()
-    delay = Enum.at(backoff, failures) || List.last(backoff) || 5_000
+    delay = Enum.at(backoff, attempts - 1) || List.last(backoff) || 5_000
 
     Logger.error(
       "[NervesHubLink] not connecting with unusable credentials, building them again in #{delay}ms: #{inspect(reason)}"
@@ -978,8 +978,12 @@ defmodule NervesHubLink.Socket do
     maybe_cancel_timer(socket.assigns[:credentials_timer])
     timer = Process.send_after(self(), :retry_credentials, delay)
 
+    # The app may know a recovery NervesHubLink doesn't, such as resetting the
+    # chip or rebooting after enough attempts.
+    :ok = Client.handle_unusable_credentials(reason, attempts)
+
     socket
-    |> assign(credential_failures: failures + 1)
+    |> assign(credential_failures: attempts)
     |> assign(credentials_timer: timer)
   end
 

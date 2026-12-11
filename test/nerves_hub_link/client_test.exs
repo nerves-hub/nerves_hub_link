@@ -61,6 +61,11 @@ defmodule NervesHubLink.ClientTest do
     assert Client.handle_error(:data) == :ok
   end
 
+  test "handle_unusable_credentials/2 passes the reason and attempts, whatever it returns" do
+    Mox.expect(ClientMock, :handle_unusable_credentials, fn {:cert, :empty}, 3 -> :rebooting end)
+    assert Client.handle_unusable_credentials({:cert, :empty}, 3) == :ok
+  end
+
   describe "apply_wrap doesn't propagate failures" do
     test "error" do
       Mox.expect(ClientMock, :handle_fwup_message, fn :data -> raise :something end)

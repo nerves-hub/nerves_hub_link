@@ -126,6 +126,36 @@ defmodule NervesHubLink.SocketCredentialsTest do
       assert config.mint_opts[:transport_opts][:cert] == credentials.cert
     end
 
+    test "tells the client each time building them again hasn't helped", %{
+      credentials: credentials
+    } do
+      report_unusable_credentials()
+
+      start_supervised!(
+        {ScriptedConfigurator,
+         [
+           {:ssl, cert: ""},
+           {:ssl, cert: "ima cert!"},
+           {:ssl, cert: credentials.cert, key: credentials.key}
+         ]}
+      )
+
+      {:ok, socket} =
+        Socket.handle_disconnect(
+          {:error, :closed},
+          disconnected_socket(cert: "", key: credentials.key)
+        )
+
+      assert_received {:unusable_credentials, {:cert, :empty}, 1}
+
+      {:noreply, socket} = Socket.handle_info(:retry_credentials, socket)
+      assert_received {:unusable_credentials, {:cert, :undecodable}, 2}
+
+      {:noreply, socket} = Socket.handle_info(:retry_credentials, socket)
+      refute_received {:unusable_credentials, _reason, _attempts}
+      assert socket.assigns.credential_failures == 0
+    end
+
     test "reconnects as before with a config build/0 didn't build", %{credentials: credentials} do
       socket = disconnected_socket(cert: credentials.cert, key: credentials.key)
       socket = put_in(socket.assigns.config.configurator, nil)
@@ -149,10 +179,14 @@ defmodule NervesHubLink.SocketCredentialsTest do
          [{:ssl, cert: ""}, {:ssl, cert: credentials.cert, key: credentials.key}]}
       )
 
+      report_unusable_credentials()
+
       start_socket(port, cert: "", key: credentials.key)
 
+      assert_receive {:unusable_credentials, {:cert, :empty}, 1}
       assert_receive {:tls_handshake, result}, 5_000
       assert result == {:ok, credentials.cert}
+      refute_received {:unusable_credentials, _reason, 2}
     end
 
     test "builds the credentials again after the server refuses them", %{credentials: credentials} do
@@ -200,6 +234,16 @@ defmodule NervesHubLink.SocketCredentialsTest do
       socket: [url: url, reconnect_after_msec: [10]],
       ssl: @base_ssl ++ ssl
     }
+  end
+
+  # Forwards the client's handle_unusable_credentials/2 calls to the test, from
+  # whichever process makes them.
+  defp report_unusable_credentials() do
+    test_pid = self()
+
+    stub(ClientMock, :handle_unusable_credentials, fn reason, attempts ->
+      send(test_pid, {:unusable_credentials, reason, attempts})
+    end)
   end
 
   defp disconnected_socket(ssl) do
