@@ -6,10 +6,6 @@ defmodule NervesHubLink.SocketCredentialsTest do
   @moduledoc """
   Checks that the socket won't dial with credentials it can see are unusable,
   and builds them again when they are, or when a handshake fails.
-
-  A device whose crypto chip didn't answer at boot used to dial with an empty
-  certificate until it rebooted, and the server could only log an alert from an
-  unknown device.
   """
 
   # async: false because the ScriptedConfigurator is registered by name, Mox is
@@ -158,7 +154,7 @@ defmodule NervesHubLink.SocketCredentialsTest do
 
     test "reconnects as before with a config build/0 didn't build", %{credentials: credentials} do
       socket = disconnected_socket(cert: credentials.cert, key: credentials.key)
-      socket = put_in(socket.assigns.config.configurator, nil)
+      socket = put_in(socket.assigns.config.build, nil)
 
       {:ok, _socket} = Socket.handle_disconnect(@unknown_ca, socket)
 
@@ -204,6 +200,41 @@ defmodule NervesHubLink.SocketCredentialsTest do
       assert peer_cert == credentials.cert
     end
 
+    test "won't dial with a config the configurator couldn't build, then uses all of the new one",
+         %{credentials: credentials} do
+      port = tls_listener(credentials.server)
+      report_unusable_credentials()
+
+      # Built as build/0 builds it, then pointed at this server with a header
+      # of its own, which only a socket using the whole config would send.
+      rebuilt = fn config ->
+        %{
+          config
+          | socket:
+              Keyword.merge(config.socket,
+                url: URI.parse("wss://localhost:#{port}/socket/websocket"),
+                headers: [{"x-rebuilt", "whole"}]
+              ),
+            ssl: @base_ssl ++ [cert: credentials.cert, key: credentials.key]
+        }
+      end
+
+      start_supervised!({ScriptedConfigurator, [{:raise, "not yet"}, {:config, rebuilt}]})
+
+      # The certificate it starts with looks usable, but the server won't take it.
+      rejected = TLSCredentials.generate()
+
+      start_socket(port, [cert: rejected.cert, key: rejected.key],
+        build: %{configurator: ScriptedConfigurator, base_ssl: @base_ssl, failed: true}
+      )
+
+      assert_receive {:unusable_credentials, :configurator_failed, 1}
+      assert_receive {:tls_handshake, result}, 5_000
+      assert result == {:ok, credentials.cert}
+      assert_receive {:upgrade_request, request}, 5_000
+      assert request =~ "x-rebuilt: whole"
+    end
+
     @tag :tmp_dir
     test "connects with the certificate and key in one file", %{
       credentials: credentials,
@@ -222,10 +253,9 @@ defmodule NervesHubLink.SocketCredentialsTest do
     end
   end
 
-  defp config(ssl, url) do
+  defp config(ssl, url, overrides \\ []) do
     %Config{
-      base_ssl: @base_ssl,
-      configurator: ScriptedConfigurator,
+      build: %{configurator: ScriptedConfigurator, base_ssl: @base_ssl, failed: false},
       connect_wait_for_network: false,
       data_path: System.tmp_dir!(),
       params: %{},
@@ -234,6 +264,7 @@ defmodule NervesHubLink.SocketCredentialsTest do
       socket: [url: url, reconnect_after_msec: [10]],
       ssl: @base_ssl ++ ssl
     }
+    |> struct!(overrides)
   end
 
   # Forwards the client's handle_unusable_credentials/2 calls to the test, from
@@ -260,8 +291,8 @@ defmodule NervesHubLink.SocketCredentialsTest do
     }
   end
 
-  defp start_socket(port, ssl) do
-    config = config(ssl, URI.parse("wss://localhost:#{port}/socket/websocket"))
+  defp start_socket(port, ssl, overrides \\ []) do
+    config = config(ssl, URI.parse("wss://localhost:#{port}/socket/websocket"), overrides)
 
     start_supervised!(%{
       id: Socket,
@@ -270,7 +301,7 @@ defmodule NervesHubLink.SocketCredentialsTest do
   end
 
   # Reports every handshake to the test: the certificate the device sent, or
-  # why it failed.
+  # why it failed. After one that succeeds, it reports the upgrade request too.
   defp tls_listener(server_opts) do
     opts =
       server_opts ++
@@ -279,7 +310,8 @@ defmodule NervesHubLink.SocketCredentialsTest do
           fail_if_no_peer_cert: true,
           versions: [:"tlsv1.2"],
           reuseaddr: true,
-          active: false
+          active: false,
+          mode: :binary
         ]
 
     {:ok, listener} = :ssl.listen(0, opts)
@@ -297,12 +329,19 @@ defmodule NervesHubLink.SocketCredentialsTest do
       case :ssl.handshake(transport, 5_000) do
         {:ok, socket} ->
           send(test_pid, {:tls_handshake, :ssl.peercert(socket)})
+          report_upgrade_request(socket, test_pid)
           accept_loop(listener, test_pid, [socket | open])
 
         {:error, reason} ->
           send(test_pid, {:tls_handshake, {:error, reason}})
           accept_loop(listener, test_pid, open)
       end
+    end
+  end
+
+  defp report_upgrade_request(socket, test_pid) do
+    with {:ok, request} <- :ssl.recv(socket, 0, 2_000) do
+      send(test_pid, {:upgrade_request, request})
     end
   end
 

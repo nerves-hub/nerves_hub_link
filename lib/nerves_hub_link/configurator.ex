@@ -25,7 +25,8 @@ defmodule NervesHubLink.Configurator do
   The hardware holding a device's certificate and key doesn't always answer:
   a crypto chip that's busy at boot, a TPM still initializing. A configurator
   that can't build them returns `{:error, reason}` from `c:build/1`, or raises,
-  and NervesHubLink carries on without them rather than stopping.
+  and NervesHubLink carries on without them rather than stopping. It doesn't
+  connect until `c:build/1` succeeds, and then uses everything it built.
 
   The socket checks the credentials before every connection attempt with
   `check_credentials/1`, and won't dial with ones it can see are unusable, such
@@ -57,9 +58,8 @@ defmodule NervesHubLink.Configurator do
     """
 
     defstruct archive_public_keys: [],
-              base_ssl: [],
+              build: nil,
               compress: true,
-              configurator: nil,
               connect: true,
               connect_wait_for_network: true,
               data_path: "/data/nerves-hub",
@@ -89,15 +89,22 @@ defmodule NervesHubLink.Configurator do
               updater: StreamingUpdater
 
     @typedoc """
-    `:configurator` is the module that built the config, and `:base_ssl` the
-    SSL options as they were before it added credentials. `build/0` sets both,
-    so the credentials can be built again from where it started.
+    `:build` is how `build/0` built the config, so its credentials can be
+    built again from where it started: the `:configurator`, the SSL options as
+    they were before it added any (`:base_ssl`), and whether it `:failed`, in
+    which case the socket won't connect with the config. It's `nil` for a
+    config `build/0` didn't build.
     """
+    @type build() :: %{
+            configurator: module(),
+            base_ssl: [:ssl.tls_client_option()],
+            failed: boolean()
+          }
+
     @type t() :: %__MODULE__{
             archive_public_keys: [binary()],
-            base_ssl: [:ssl.tls_client_option()],
+            build: build() | nil,
             compress: boolean(),
-            configurator: module() | nil,
             connect: boolean(),
             connect_wait_for_network: boolean(),
             data_path: Path.t(),
@@ -153,31 +160,42 @@ defmodule NervesHubLink.Configurator do
   @spec build :: Config.t()
   def build() do
     configurator = fetch_configurator()
-    base = base_config()
 
-    base
-    |> run_configurator(configurator)
-    |> Map.merge(%{configurator: configurator, base_ssl: base.ssl})
-    |> add_socket_opts()
-    |> add_fwup_public_keys()
-    |> add_archive_public_keys()
-  end
-
-  # A configurator that can't build the credentials yet leaves them out rather
-  # than stopping NervesHubLink. The socket won't dial without them, and builds
-  # them again before each attempt until they work.
-  defp run_configurator(base, configurator) do
-    case call_configurator(configurator, :build, base) do
+    case build_with(configurator) do
       {:ok, config} ->
         config
 
-      {:error, reason} ->
+      # A configurator that can't build the config yet doesn't stop
+      # NervesHubLink. The socket won't dial with what it has, and builds it
+      # again before each attempt until the configurator succeeds.
+      {:error, reason, base} ->
         Logger.error(
-          "[NervesHubLink] #{inspect(configurator)} couldn't build the connection's credentials, trying again before connecting: #{inspect(reason)}"
+          "[NervesHubLink] #{inspect(configurator)} couldn't build the connection's config, trying again before connecting: #{inspect(reason)}"
         )
 
-        base
+        finish_build(base, %{configurator: configurator, base_ssl: base.ssl, failed: true})
     end
+  end
+
+  defp build_with(configurator) do
+    base = base_config()
+
+    case call_configurator(configurator, :build, base) do
+      {:ok, config} ->
+        {:ok,
+         finish_build(config, %{configurator: configurator, base_ssl: base.ssl, failed: false})}
+
+      {:error, reason} ->
+        {:error, reason, base}
+    end
+  end
+
+  defp finish_build(config, build) do
+    config
+    |> struct!(build: build)
+    |> add_socket_opts()
+    |> add_fwup_public_keys()
+    |> add_archive_public_keys()
   end
 
   @doc """
@@ -193,18 +211,33 @@ defmodule NervesHubLink.Configurator do
   changed since NervesHubLink started (public keys NervesHub sent, for
   example), and stays as it is.
 
+  A config whose configurator failed when `build/0` ran is
+  different: nothing has connected with it, so it's built again whole, as
+  `build/0` builds it, and the result replaces it. That way whatever else the
+  configurator sets, such as a shared secret's headers, CA certificates or
+  public keys, isn't lost.
+
   Returns `{:error, :no_configurator}` for a config `build/0` didn't build,
   such as one passed to `NervesHubLink.Supervisor` directly.
   """
   @spec refresh_credentials(Config.t()) :: {:ok, Config.t()} | {:error, term()}
-  def refresh_credentials(%Config{configurator: nil}), do: {:error, :no_configurator}
+  def refresh_credentials(%Config{build: nil}), do: {:error, :no_configurator}
 
-  def refresh_credentials(%Config{configurator: configurator} = config) do
+  def refresh_credentials(%Config{build: %{failed: true, configurator: configurator}}) do
+    case build_with(configurator) do
+      {:ok, config} -> {:ok, config}
+      {:error, reason, _base} -> {:error, reason}
+    end
+  end
+
+  def refresh_credentials(
+        %Config{build: %{configurator: configurator, base_ssl: base_ssl}} = config
+      ) do
     result =
       if Code.ensure_loaded?(configurator) and function_exported?(configurator, :refresh, 1) do
         call_configurator(configurator, :refresh, config)
       else
-        call_configurator(configurator, :build, %{config | ssl: config.base_ssl})
+        call_configurator(configurator, :build, %{config | ssl: base_ssl})
       end
 
     with {:ok, %Config{ssl: ssl}} <- result do
@@ -218,7 +251,9 @@ defmodule NervesHubLink.Configurator do
     case apply(configurator, function, [config]) do
       %Config{} = config -> {:ok, config}
       {:error, _reason} = error -> error
-      other -> {:error, {:unexpected_return, other}}
+      # Not the term itself: it may hold the key or the shared secret, and the
+      # reason is logged.
+      _other -> {:error, :unexpected_return}
     end
   rescue
     exception -> {:error, exception}
@@ -248,10 +283,16 @@ defmodule NervesHubLink.Configurator do
 
   It doesn't check dates, since a device's clock may be wrong until it syncs,
   or whether the key matches the certificate, which a key held in hardware can
-  only show by signing. A connection that isn't over TLS, or that's signed with
-  a shared secret instead, has nothing to check.
+  only show by signing. A connection that isn't over TLS, is signed with a
+  shared secret, or uses `:certs_keys` has nothing to check.
+
+  A config whose configurator failed when `build/0` ran is refused with
+  `{:error, :configurator_failed}`, even when the credentials in it look
+  usable, since the configurator may set more than them.
   """
   @spec check_credentials(Config.t()) :: :ok | {:error, term()}
+  def check_credentials(%Config{build: %{failed: true}}), do: {:error, :configurator_failed}
+
   def check_credentials(%Config{socket: socket, ssl: ssl}) do
     cond do
       not tls?(socket[:url]) -> :ok

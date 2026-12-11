@@ -938,10 +938,8 @@ defmodule NervesHubLink.Socket do
 
   defp rebuild_credentials(%{assigns: %{config: config}} = socket) do
     case Configurator.refresh_credentials(config) do
-      {:ok, config} ->
-        socket
-        |> assign(config: config)
-        |> put_mint_opts(config)
+      {:ok, rebuilt} ->
+        use_rebuilt_config(socket, config, rebuilt)
 
       # Not built by Configurator.build/0, so there's no configurator to ask.
       {:error, :no_configurator} ->
@@ -954,6 +952,24 @@ defmodule NervesHubLink.Socket do
 
         socket
     end
+  end
+
+  # A config the configurator couldn't build when NervesHubLink started is
+  # replaced whole. It never connected, so there's no connection to update, but
+  # init/1 took some of the socket's assigns from it.
+  defp use_rebuilt_config(socket, %{build: %{failed: true}}, rebuilt) do
+    assign(socket,
+      config: rebuilt,
+      params: rebuilt.params,
+      remote_iex: rebuilt.remote_iex,
+      data_path: rebuilt.data_path
+    )
+  end
+
+  defp use_rebuilt_config(socket, _config, rebuilt) do
+    socket
+    |> assign(config: rebuilt)
+    |> put_mint_opts(rebuilt)
   end
 
   # Slipstream reconnects with the options the connection was first opened

@@ -18,6 +18,11 @@ defmodule NervesHubLink.ConfiguratorCredentialsTest do
     %Config{ssl: ssl, socket: Keyword.put_new(socket, :url, @wss)}
   end
 
+  # What build/0 records about how it built a config.
+  defp built_by(configurator, base_ssl \\ []) do
+    %{configurator: configurator, base_ssl: base_ssl, failed: false}
+  end
+
   describe "check_credentials/1" do
     setup do
       %{credentials: TLSCredentials.generate()}
@@ -143,8 +148,7 @@ defmodule NervesHubLink.ConfiguratorCredentialsTest do
 
       config = %{
         tls_config(base_ssl ++ [cert: "", key: credentials.key])
-        | configurator: ScriptedConfigurator,
-          base_ssl: base_ssl,
+        | build: built_by(ScriptedConfigurator, base_ssl),
           fwup_public_keys: ["sent by NervesHub"]
       }
 
@@ -163,8 +167,7 @@ defmodule NervesHubLink.ConfiguratorCredentialsTest do
     test "uses the configurator's refresh/1 when it has one", %{credentials: credentials} do
       config = %{
         tls_config(cert: "")
-        | configurator: __MODULE__.RefreshingConfigurator,
-          base_ssl: [verify: :verify_peer]
+        | build: built_by(__MODULE__.RefreshingConfigurator, verify: :verify_peer)
       }
 
       Process.put(:refresh_cert, credentials.cert)
@@ -176,17 +179,25 @@ defmodule NervesHubLink.ConfiguratorCredentialsTest do
 
     test "passes on the configurator's error" do
       start_supervised!({ScriptedConfigurator, [{:error, :chip_busy}]})
-      config = %{tls_config(cert: "") | configurator: ScriptedConfigurator}
+      config = %{tls_config(cert: "") | build: built_by(ScriptedConfigurator)}
 
       assert {:error, :chip_busy} = Configurator.refresh_credentials(config)
     end
 
     test "turns a configurator that raises into an error" do
       start_supervised!({ScriptedConfigurator, [{:raise, "TPM Unavailable"}]})
-      config = %{tls_config(cert: "") | configurator: ScriptedConfigurator}
+      config = %{tls_config(cert: "") | build: built_by(ScriptedConfigurator)}
 
       assert {:error, %RuntimeError{message: "TPM Unavailable"}} =
                Configurator.refresh_credentials(config)
+    end
+
+    test "keeps a configurator's unexpected return out of the error" do
+      returned = {:ok, %Config{ssl: [key: {:ECPrivateKey, "the device's key"}]}}
+      start_supervised!({ScriptedConfigurator, [{:return, returned}]})
+      config = %{tls_config(cert: "") | build: built_by(ScriptedConfigurator)}
+
+      assert {:error, :unexpected_return} = Configurator.refresh_credentials(config)
     end
 
     test "has no configurator to ask for a config build/0 didn't build" do
@@ -211,20 +222,51 @@ defmodule NervesHubLink.ConfiguratorCredentialsTest do
 
       config = Configurator.build()
 
-      assert config.configurator == ScriptedConfigurator
+      assert config.build.configurator == ScriptedConfigurator
+      refute config.build.failed
       assert config.ssl[:cert] == "built"
       assert_received {:configurator_build, ssl}
-      assert config.base_ssl == ssl
-      refute config.base_ssl[:cert] == "built"
+      assert config.build.base_ssl == ssl
+      refute config.build.base_ssl[:cert] == "built"
     end
 
-    test "carries on without credentials when the configurator can't build them" do
+    test "carries on when the configurator can't build the config, but won't connect with it" do
       start_supervised!({ScriptedConfigurator, [{:raise, "TPM Unavailable"}]})
 
       config = Configurator.build()
 
-      assert config.configurator == ScriptedConfigurator
-      assert config.ssl == config.base_ssl
+      assert config.build.configurator == ScriptedConfigurator
+      assert config.build.failed
+      assert config.ssl == config.build.base_ssl
+      assert {:error, :configurator_failed} = Configurator.check_credentials(config)
+    end
+
+    test "builds the whole config again once the configurator can, and keeps all of it" do
+      pinned = fn config ->
+        %{
+          config
+          | fwup_public_keys: ["pinned key"],
+            socket: Keyword.put(config.socket, :headers, [{"x-nh-signature", "signed"}]),
+            ssl: Keyword.put(config.ssl, :cacerts, ["pinned CA"])
+        }
+      end
+
+      start_supervised!(
+        {ScriptedConfigurator, [{:raise, "not yet"}, {:raise, "still not"}, {:config, pinned}]}
+      )
+
+      config = Configurator.build()
+
+      assert {:error, %RuntimeError{message: "still not"}} =
+               Configurator.refresh_credentials(config)
+
+      assert {:ok, rebuilt} = Configurator.refresh_credentials(config)
+      refute rebuilt.build.failed
+      assert rebuilt.fwup_public_keys == ["pinned key"]
+      assert {"x-nh-signature", "signed"} in rebuilt.socket[:headers]
+      assert rebuilt.ssl[:cacerts] == ["pinned CA"]
+      assert rebuilt.socket[:transport_opts][:socket_opts] == rebuilt.ssl
+      assert :ok = Configurator.check_credentials(rebuilt)
     end
   end
 

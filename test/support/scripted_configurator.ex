@@ -9,8 +9,9 @@ defmodule NervesHubLink.Support.ScriptedConfigurator do
   # keeps returning the last once the script runs out. Each build is reported to
   # the test that started it, with the SSL options it was given.
   #
-  # A result is `{:ssl, opts}`, merged into the SSL options; `{:error, reason}`,
-  # returned as it is; or `{:raise, message}`.
+  # A result is `{:ssl, opts}`, merged into the SSL options; `{:config, fun}`,
+  # which the config is passed through; `{:error, reason}` or `{:return, term}`,
+  # returned as they are; or `{:raise, message}`.
   #
   #     start_supervised!({ScriptedConfigurator, [{:ssl, cert: ""}, {:ssl, cert: cert}]})
 
@@ -35,7 +36,9 @@ defmodule NervesHubLink.Support.ScriptedConfigurator do
 
     case result do
       {:ssl, opts} -> %{config | ssl: Keyword.merge(config.ssl, opts)}
+      {:config, fun} -> fun.(config)
       {:error, _reason} = error -> error
+      {:return, term} -> term
       {:raise, message} -> raise message
     end
   end
