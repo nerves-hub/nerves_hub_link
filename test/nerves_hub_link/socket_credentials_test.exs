@@ -276,6 +276,33 @@ defmodule NervesHubLink.SocketCredentialsTest do
       assert_receive {:unusable_credentials, {:handshake_failed, _alert}, 2}, 5_000
     end
 
+    test "doesn't count the device refusing the server's certificate", %{
+      credentials: credentials
+    } do
+      port = tls_listener(credentials.server)
+      report_unusable_credentials()
+
+      start_supervised!(
+        {ScriptedConfigurator, [{:ssl, cert: credentials.cert, key: credentials.key}]}
+      )
+
+      # It trusts another CA, as a device whose clock is behind refuses a
+      # certificate that isn't valid yet. Its own credentials are fine.
+      other = TLSCredentials.generate()
+
+      start_socket(port,
+        cert: credentials.cert,
+        key: credentials.key,
+        verify: :verify_peer,
+        cacerts: other.server[:cacerts]
+      )
+
+      assert_receive {:tls_handshake, {:error, _reason}}, 5_000
+      assert_receive {:tls_handshake, {:error, _reason}}, 5_000
+      refute_received {:unusable_credentials, _reason, _attempts}
+      refute_received {:configurator_build, _ssl}
+    end
+
     test "starts counting again once the device connects", %{credentials: credentials} do
       # Joining the device channel asks the update manager what's downloading.
       start_supervised!(%{
@@ -368,7 +395,7 @@ defmodule NervesHubLink.SocketCredentialsTest do
       rejoin_after: [1_000],
       remote_iex: false,
       socket: [url: url, reconnect_after_msec: [10]],
-      ssl: @base_ssl ++ ssl
+      ssl: Keyword.merge(@base_ssl, ssl)
     }
     |> struct!(overrides)
   end

@@ -163,11 +163,12 @@ defmodule NervesHubLink.Client do
 
     * what's wrong with them, from `NervesHubLink.Configurator.check_credentials/1`, when
       building them again didn't fix them
-    * `{:handshake_failed, reason}`, when a connection with credentials that passed the check
-      failed in its TLS handshake, such as with a key the hardware can no longer sign with. A
-      handshake can also fail because of the server or the network: a TLS alert isn't
-      authenticated, so anything on the network path, such as a captive portal or a proxy,
-      can send one worded as the server's.
+    * `{:handshake_failed, reason}`, when the server refused credentials that passed the check
+      in the TLS handshake, such as ones with a key the hardware can no longer sign with, or
+      `:ssl` refused their options. A TLS alert isn't authenticated, so anything on the
+      network path, such as a captive portal or a proxy, can send one worded as the server's.
+      The device refusing the server's certificate, such as before its clock is set, isn't
+      counted.
 
   `attempts` counts these in a row, starting at 1, and starts again once the device connects.
 

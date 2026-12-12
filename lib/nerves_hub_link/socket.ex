@@ -908,21 +908,20 @@ defmodule NervesHubLink.Socket do
     end
   end
 
-  # A handshake that ended in an alert, or SSL options :ssl refused, may be the
-  # credentials' fault even when they look usable: a key the hardware can no
-  # longer sign with, or a certificate read wrong.
-  defp handshake_failed?({:error, %Mint.TransportError{reason: {:tls_alert, _alert}}}), do: true
-  defp handshake_failed?({:error, %Mint.TransportError{reason: {:options, _option}}}), do: true
-  defp handshake_failed?(_reason), do: false
-
-  # Building the credentials again doesn't help every failed handshake: a chip
-  # that can no longer sign passes the check every time. So a handshake that
-  # failed with credentials that passed it counts as an attempt they didn't
-  # work, as one the check refused does. The client hears about it before
-  # they're built again, so a recovery it makes, such as resetting the chip, is
-  # what they're built from.
-  defp after_failed_attempt(socket, {:error, %Mint.TransportError{reason: reason}} = error) do
-    if handshake_failed?(error) do
+  # A handshake that failed with credentials that passed the check may still be
+  # their fault: a key the hardware can no longer sign with, or a certificate
+  # read wrong. That shows as an alert the server sent, or as SSL options :ssl
+  # refused. An alert the device sent itself, refusing the server's certificate
+  # (say, before its clock is set), says nothing about its credentials, and is
+  # an ordinary failed attempt.
+  #
+  # Building the credentials again doesn't fix every refusal: a chip that can no
+  # longer sign passes the check every time. So a refusal counts as an attempt
+  # they didn't work, as one the check refused does. The client hears about it
+  # before they're built again, so a recovery it makes, such as resetting the
+  # chip, is what they're built from.
+  defp after_failed_attempt(socket, {:error, %Mint.TransportError{reason: reason}}) do
+    if credentials_refused?(reason) do
       socket
       |> count_credential_failure({:handshake_failed, reason})
       |> with_usable_credentials(true, counted: true)
@@ -932,6 +931,15 @@ defmodule NervesHubLink.Socket do
   end
 
   defp after_failed_attempt(socket, _reason), do: with_usable_credentials(socket, false)
+
+  # :ssl words an alert the server sent as "received SERVER ALERT", and one the
+  # device sent as "generated CLIENT ALERT".
+  defp credentials_refused?({:tls_alert, {_alert, description}}) do
+    description |> IO.chardata_to_string() |> String.contains?("received SERVER ALERT")
+  end
+
+  defp credentials_refused?({:options, _option}), do: true
+  defp credentials_refused?(_reason), do: false
 
   defp count_credential_failure(socket, reason) do
     attempts = socket.assigns.credential_failures + 1

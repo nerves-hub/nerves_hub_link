@@ -45,11 +45,12 @@ defmodule NervesHubLink.Configurator do
   is logged by its module only, and an exit by its kind, since what they carry
   can hold the key or the shared secret.
 
-  Each time building them again doesn't help, or a TLS handshake fails with
-  credentials that passed the check, the app's client hears about it through
-  `c:NervesHubLink.Client.handle_unusable_credentials/2`, with how many times
-  in a row it's happened since the device last connected. That's the place to
-  reset the hardware, or to reboot after enough attempts.
+  Each time building them again doesn't help, or the server refuses credentials
+  that passed the check in the TLS handshake, the app's client hears about it
+  through `c:NervesHubLink.Client.handle_unusable_credentials/2`, with how many
+  times in a row it's happened since the device last connected. That's the
+  place to reset the hardware, or to reboot after a limit high enough that a
+  network sending TLS alerts can't cause a reboot loop.
   """
 
   alias __MODULE__.Config
