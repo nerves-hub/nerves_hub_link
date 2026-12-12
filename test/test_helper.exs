@@ -17,4 +17,9 @@ Application.put_env(:nerves_hub_link, :client, NervesHubLink.ClientMock)
 # This only changes how long a *failing* assertion waits. An assertion that is
 # going to pass returns as soon as its message lands, so the suite is no slower
 # for it.
-ExUnit.start(capture_log: true, assert_receive_timeout: 2_000)
+#
+# Tests tagged `:sign_fun` give the device a key as a `sign_fun`, which `:ssl`
+# only takes from OTP 27.
+exclude = if String.to_integer(System.otp_release()) < 27, do: [:sign_fun], else: []
+
+ExUnit.start(capture_log: true, assert_receive_timeout: 2_000, exclude: exclude)

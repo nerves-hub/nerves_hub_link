@@ -21,6 +21,7 @@ defmodule NervesHubLink.Client do
   - `c:firmware_validated?/0` - checks if the current firmware has been validated
   - `c:handle_error/1` - a firmware update has failed
   - `c:handle_fwup_message/1` - a message has been received by `NervesHubLink.UpdateManager`
+  - `c:handle_unusable_credentials/2` - the connection's credentials don't work, so NervesHubLink isn't connecting
   - `c:identify/0` - a request received from NervesHub to identify the device (eg. blink leds)
   - `c:reboot/0` - a request received from NervesHub to reboot the device
   - `c:reconnect_backoff/0` - how NervesHubLink should handle reconnection backoffs
@@ -155,6 +156,34 @@ defmodule NervesHubLink.Client do
   @callback handle_error(any()) :: :ok
 
   @doc """
+  Optional callback when the connection's credentials don't work, so NervesHubLink isn't
+  connecting.
+
+  `reason` is one of:
+
+    * what's wrong with them, from `NervesHubLink.Configurator.check_credentials/1`, when
+      building them again didn't fix them
+    * `{:handshake_failed, reason}`, when credentials that passed the check failed in the TLS
+      handshake: the server refused them, the key couldn't sign, as when the chip that holds
+      it stops answering, or `:ssl` refused their options. A TLS alert isn't authenticated,
+      so anything on the network path, such as a captive portal or a proxy, can send one
+      worded as the server's. The device refusing the server's certificate, such as before
+      its clock is set, isn't counted.
+
+  `attempts` counts these in a row, starting at 1, and starts again once the device connects.
+
+  Whatever this returns, NervesHubLink then builds the credentials again before the next
+  attempt, so a recovery made here is what they're built from. Use it for the recovery only
+  your device knows, such as resetting the chip that holds the key, or calling
+  `Nerves.Runtime.reboot/0` once `attempts` passes a limit you choose. Since a bad network can
+  cause `{:handshake_failed, reason}`, don't do anything here that can't be undone, and choose
+  a limit that a bad network can't turn into a reboot loop.
+
+  It runs in the socket's process, so return quickly.
+  """
+  @callback handle_unusable_credentials(reason :: term(), attempts :: pos_integer()) :: any()
+
+  @doc """
   Optional callback when the socket disconnected, before starting to reconnect.
 
   The return value is used to reset the next socket's retry timeout. `nil` asks NervesHubLink
@@ -209,6 +238,7 @@ defmodule NervesHubLink.Client do
     connected: 0,
     firmware_auto_revert_detected?: 0,
     firmware_validated?: 0,
+    handle_unusable_credentials: 2,
     reboot: 0,
     reconnect_backoff: 0
   ]
@@ -307,6 +337,19 @@ defmodule NervesHubLink.Client do
   @spec handle_error(any()) :: :ok
   def handle_error(data) do
     _ = apply_wrap(mod(), :handle_error, [data])
+  end
+
+  @doc """
+  This function is called internally by NervesHubLink when the connection's credentials still
+  can't be used after being built again, or ones that passed the check failed in a handshake.
+  """
+  @spec handle_unusable_credentials(term(), pos_integer()) :: :ok
+  def handle_unusable_credentials(reason, attempts) do
+    if function_exported?(mod(), :handle_unusable_credentials, 2) do
+      _ = apply_wrap(mod(), :handle_unusable_credentials, [reason, attempts])
+    end
+
+    :ok
   end
 
   @doc """

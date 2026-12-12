@@ -222,6 +222,8 @@ defmodule NervesHubLink.Socket do
       |> assign(pending_update_requests: %{})
       |> assign(asleep: false)
       |> assign(wake_timer: nil)
+      |> assign(credential_failures: 0)
+      |> assign(credentials_timer: nil)
 
     if config.connect_wait_for_network do
       schedule_network_availability_check()
@@ -232,7 +234,14 @@ defmodule NervesHubLink.Socket do
   end
 
   @impl Slipstream
-  def handle_continue(:connect, %{assigns: %{config: config}} = socket) do
+  def handle_continue(:connect, socket) do
+    case with_usable_credentials(socket, false) do
+      {:ok, socket} -> {:noreply, open_connection(socket)}
+      {:wait, socket} -> {:noreply, socket}
+    end
+  end
+
+  defp open_connection(%{assigns: %{config: config}} = socket) do
     Logger.info("[NervesHubLink] connecting to #{config.socket[:url].host}")
 
     {uri, serializer} = serializer_for(config)
@@ -255,7 +264,7 @@ defmodule NervesHubLink.Socket do
 
     Process.flag(:trap_exit, true)
 
-    {:noreply, socket}
+    socket
   end
 
   @impl Slipstream
@@ -271,6 +280,7 @@ defmodule NervesHubLink.Socket do
       |> maybe_join_console()
       |> assign(connected_at: System.monotonic_time(:millisecond))
       |> assign(redirect_count: 0)
+      |> assign(credential_failures: 0)
 
     Alarms.clear_alarm(NervesHubLink.Disconnected)
 
@@ -833,6 +843,23 @@ defmodule NervesHubLink.Socket do
     end
   end
 
+  # Sent by wait_for_credentials/3. A device that went to sleep meanwhile
+  # reconnects when it wakes, and the credentials are checked then.
+  def handle_info(:retry_credentials, %{assigns: %{asleep: true}} = socket) do
+    {:noreply, assign(socket, credentials_timer: nil)}
+  end
+
+  def handle_info(:retry_credentials, socket) do
+    socket = assign(socket, credentials_timer: nil)
+
+    case with_usable_credentials(socket, true) do
+      # It has never connected, so there's nothing for Slipstream to reconnect.
+      {:ok, %{channel_config: nil} = socket} -> {:noreply, open_connection(socket)}
+      {:ok, socket} -> {:noreply, resume_connecting(socket)}
+      {:wait, socket} -> {:noreply, socket}
+    end
+  end
+
   def handle_info(msg, socket) do
     Logger.warning("[#{inspect(__MODULE__)}] Unhandled handle_info: #{inspect(msg)}")
     {:noreply, socket}
@@ -873,9 +900,156 @@ defmodule NervesHubLink.Socket do
     _ = Client.handle_error(reason)
     :alarm_handler.set_alarm({NervesHubLink.Disconnected, [reason: reason]})
 
+    socket = prepare_reconnect(socket, reason)
+
+    case after_failed_attempt(socket, reason) do
+      {:ok, socket} -> handle_redirect(socket, reason)
+      {:wait, socket} -> {:ok, socket}
+    end
+  end
+
+  # A handshake that failed with credentials that passed the check may still be
+  # their fault: a key the hardware can no longer sign with, or a certificate
+  # read wrong. That shows as an alert the server sent, the alert the device
+  # sends when its key can't sign, or SSL options :ssl refused. Any other alert
+  # the device sent, such as refusing the server's certificate before its clock
+  # is set, says nothing about its credentials, and is an ordinary failed
+  # attempt.
+  #
+  # Building the credentials again doesn't fix every refusal: a chip that can no
+  # longer sign passes the check every time. So a refusal counts as an attempt
+  # they didn't work, as one the check refused does. The client hears about it
+  # before they're built again, so a recovery it makes, such as resetting the
+  # chip, is what they're built from.
+  defp after_failed_attempt(socket, {:error, %Mint.TransportError{reason: reason}}) do
+    if credentials_refused?(reason) do
+      socket
+      |> count_credential_failure({:handshake_failed, reason})
+      |> with_usable_credentials(true, counted: true)
+    else
+      with_usable_credentials(socket, false)
+    end
+  end
+
+  defp after_failed_attempt(socket, _reason), do: with_usable_credentials(socket, false)
+
+  # :ssl words an alert the server sent as "received SERVER ALERT", and one the
+  # device sent as "generated CLIENT ALERT". When signing with the key raises,
+  # in an engine or a sign_fun, the device sends a handshake failure that names
+  # the key as unacceptable (unacceptable_ecdsa_key, say).
+  defp credentials_refused?({:tls_alert, {alert, description}}) do
+    description = IO.chardata_to_string(description)
+
+    String.contains?(description, "received SERVER ALERT") or
+      (alert == :handshake_failure and description =~ ~r/unacceptable_\w+_key/)
+  end
+
+  defp credentials_refused?({:options, _option}), do: true
+  defp credentials_refused?(_reason), do: false
+
+  defp count_credential_failure(socket, reason) do
+    attempts = socket.assigns.credential_failures + 1
+    :ok = Client.handle_unusable_credentials(reason, attempts)
+    assign(socket, credential_failures: attempts)
+  end
+
+  # Checks the credentials before a connection attempt. Unusable ones are built
+  # again, and if that doesn't fix them the socket doesn't dial: a handshake
+  # with them can only fail, and the server can't tell which device it was. It
+  # waits out the reconnect backoff and builds them again (`:retry_credentials`).
+  #
+  # `rebuild?` builds them again before checking, for a retry or an attempt
+  # whose credentials failed in the handshake, since the check can't see every
+  # bad credential.
+  # `counted: true` says that attempt has been counted already, so the check
+  # refusing what's built after it isn't counted again.
+  defp with_usable_credentials(socket, rebuild?, opts \\ []) do
+    socket = if rebuild?, do: rebuild_credentials(socket), else: socket
+
+    case Configurator.check_credentials(socket.assigns.config) do
+      :ok ->
+        {:ok, socket}
+
+      {:error, _reason} when not rebuild? ->
+        with_usable_credentials(socket, true)
+
+      {:error, reason} ->
+        {:wait, wait_for_credentials(socket, reason, Keyword.get(opts, :counted, false))}
+    end
+  end
+
+  defp rebuild_credentials(%{assigns: %{config: config}} = socket) do
+    case Configurator.refresh_credentials(config) do
+      {:ok, rebuilt} ->
+        use_rebuilt_config(socket, config, rebuilt)
+
+      # Not built by Configurator.build/0, so there's no configurator to ask.
+      {:error, :no_configurator} ->
+        socket
+
+      {:error, reason} ->
+        Logger.warning(
+          "[NervesHubLink] couldn't build the connection's credentials again: #{inspect(reason)}"
+        )
+
+        socket
+    end
+  end
+
+  # A config the configurator couldn't build when NervesHubLink started is
+  # replaced whole. It never connected, so there's no connection to update, but
+  # init/1 took some of the socket's assigns from it.
+  defp use_rebuilt_config(socket, %{build: %{failed: true}}, rebuilt) do
+    assign(socket,
+      config: rebuilt,
+      params: rebuilt.params,
+      remote_iex: rebuilt.remote_iex,
+      data_path: rebuilt.data_path
+    )
+  end
+
+  defp use_rebuilt_config(socket, _config, rebuilt) do
     socket
-    |> prepare_reconnect(reason)
-    |> handle_redirect(reason)
+    |> assign(config: rebuilt)
+    |> put_mint_opts(rebuilt)
+  end
+
+  # Slipstream reconnects with the options the connection was first opened
+  # with, so new credentials have to go there too.
+  defp put_mint_opts(%{channel_config: nil} = socket, _config), do: socket
+
+  defp put_mint_opts(socket, config) do
+    %{socket | channel_config: %{socket.channel_config | mint_opts: mint_opts(config)}}
+  end
+
+  defp wait_for_credentials(socket, reason, counted?) do
+    socket = if counted?, do: socket, else: count_credential_failure(socket, reason)
+    attempts = socket.assigns.credential_failures
+    backoff = Client.reconnect_backoff()
+    delay = Enum.at(backoff, attempts - 1) || List.last(backoff) || 5_000
+
+    Logger.error(
+      "[NervesHubLink] not connecting with unusable credentials, building them again in #{delay}ms: #{inspect(reason)}"
+    )
+
+    Alarms.set_alarm({NervesHubLink.Disconnected, [reason: {:unusable_credentials, reason}]})
+
+    maybe_cancel_timer(socket.assigns.credentials_timer)
+    timer = Process.send_after(self(), :retry_credentials, delay)
+
+    assign(socket, credentials_timer: timer)
+  end
+
+  defp resume_connecting(socket) do
+    case reconnect(socket) do
+      {:ok, socket} ->
+        socket
+
+      # Still connected: the close the device asked for before sleeping hasn't
+      # come through yet, and handle_disconnect/2 reconnects when it does.
+      {:error, _reason} ->
+        socket
+    end
   end
 
   defp prepare_reconnect(socket, reason) do
@@ -917,14 +1091,9 @@ defmodule NervesHubLink.Socket do
       |> assign(wake_timer: nil)
       |> prepare_reconnect(:awake)
 
-    case reconnect(socket) do
-      {:ok, socket} ->
-        socket
-
-      # The close the device asked for before sleeping hasn't come through yet.
-      # Now that it is awake, handle_disconnect/2 reconnects when it does.
-      {:error, _reason} ->
-        socket
+    case with_usable_credentials(socket, false) do
+      {:ok, socket} -> resume_connecting(socket)
+      {:wait, socket} -> socket
     end
   end
 
