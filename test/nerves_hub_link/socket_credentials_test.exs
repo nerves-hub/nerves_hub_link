@@ -38,7 +38,6 @@ defmodule NervesHubLink.SocketCredentialsTest do
   # The test server's certificate names no host, so the device doesn't check
   # it. Only the device's own certificate is under test.
   @base_ssl [verify: :verify_none, versions: [:"tlsv1.2"]]
-  @unknown_ca {:error, %Mint.TransportError{reason: {:tls_alert, {:unknown_ca, ~c"Unknown CA"}}}}
 
   setup :set_mox_global
 
