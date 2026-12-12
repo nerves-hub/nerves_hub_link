@@ -29,6 +29,12 @@ defmodule NervesHubLink.Support.ScriptedConfigurator do
     }
   end
 
+  # Replaces what's left of the script, as a client that resets the hardware
+  # would change what the next build reads.
+  @spec script([term()]) :: :ok
+  def script(results),
+    do: Agent.update(__MODULE__, fn {_rest, test_pid} -> {results, test_pid} end)
+
   @impl NervesHubLink.Configurator
   def build(%Config{} = config) do
     {result, test_pid} = Agent.get_and_update(__MODULE__, &next/1)

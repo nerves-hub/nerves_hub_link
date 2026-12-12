@@ -170,9 +170,10 @@ defmodule NervesHubLink.Client do
 
   `attempts` counts these in a row, starting at 1, and starts again once the device connects.
 
-  Whatever this returns, NervesHubLink builds the credentials again before the next attempt.
-  Use it for the recovery only your device knows, such as resetting the chip that holds the
-  key, or calling `Nerves.Runtime.reboot/0` once `attempts` passes a limit you choose.
+  Whatever this returns, NervesHubLink then builds the credentials again before the next
+  attempt, so a recovery made here is what they're built from. Use it for the recovery only
+  your device knows, such as resetting the chip that holds the key, or calling
+  `Nerves.Runtime.reboot/0` once `attempts` passes a limit you choose.
 
   It runs in the socket's process, so return quickly.
   """
@@ -336,7 +337,7 @@ defmodule NervesHubLink.Client do
 
   @doc """
   This function is called internally by NervesHubLink when the connection's credentials still
-  can't be used after being built again.
+  can't be used after being built again, or a handshake failed with ones that passed the check.
   """
   @spec handle_unusable_credentials(term(), pos_integer()) :: :ok
   def handle_unusable_credentials(reason, attempts) do

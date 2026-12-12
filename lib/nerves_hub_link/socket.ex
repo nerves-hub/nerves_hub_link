@@ -902,8 +902,8 @@ defmodule NervesHubLink.Socket do
 
     socket = prepare_reconnect(socket, reason)
 
-    case with_usable_credentials(socket, handshake_failed?(reason)) do
-      {:ok, socket} -> socket |> count_failed_handshake(reason) |> handle_redirect(reason)
+    case after_failed_attempt(socket, reason) do
+      {:ok, socket} -> handle_redirect(socket, reason)
       {:wait, socket} -> {:ok, socket}
     end
   end
@@ -918,14 +918,20 @@ defmodule NervesHubLink.Socket do
   # Building the credentials again doesn't help every failed handshake: a chip
   # that can no longer sign passes the check every time. So a handshake that
   # failed with credentials that passed it counts as an attempt they didn't
-  # work, as one the check refused does.
-  defp count_failed_handshake(socket, {:error, %Mint.TransportError{reason: reason}} = error) do
-    if handshake_failed?(error),
-      do: count_credential_failure(socket, {:handshake_failed, reason}),
-      else: socket
+  # work, as one the check refused does. The client hears about it before
+  # they're built again, so a recovery it makes, such as resetting the chip, is
+  # what they're built from.
+  defp after_failed_attempt(socket, {:error, %Mint.TransportError{reason: reason}} = error) do
+    if handshake_failed?(error) do
+      socket
+      |> count_credential_failure({:handshake_failed, reason})
+      |> with_usable_credentials(true, counted: true)
+    else
+      with_usable_credentials(socket, false)
+    end
   end
 
-  defp count_failed_handshake(socket, _reason), do: socket
+  defp after_failed_attempt(socket, _reason), do: with_usable_credentials(socket, false)
 
   defp count_credential_failure(socket, reason) do
     attempts = socket.assigns.credential_failures + 1
@@ -940,7 +946,9 @@ defmodule NervesHubLink.Socket do
   #
   # `rebuild?` builds them again before checking, for an attempt whose
   # handshake failed, since the check can't see every bad credential.
-  defp with_usable_credentials(socket, rebuild?) do
+  # `counted: true` says that attempt has been counted already, so the check
+  # refusing what's built after it isn't counted again.
+  defp with_usable_credentials(socket, rebuild?, opts \\ []) do
     socket = if rebuild?, do: rebuild_credentials(socket), else: socket
 
     case Configurator.check_credentials(socket.assigns.config) do
@@ -951,7 +959,7 @@ defmodule NervesHubLink.Socket do
         with_usable_credentials(socket, true)
 
       {:error, reason} ->
-        {:wait, wait_for_credentials(socket, reason)}
+        {:wait, wait_for_credentials(socket, reason, Keyword.get(opts, :counted, false))}
     end
   end
 
@@ -999,8 +1007,9 @@ defmodule NervesHubLink.Socket do
     %{socket | channel_config: %{socket.channel_config | mint_opts: mint_opts(config)}}
   end
 
-  defp wait_for_credentials(socket, reason) do
-    attempts = socket.assigns.credential_failures + 1
+  defp wait_for_credentials(socket, reason, counted?) do
+    socket = if counted?, do: socket, else: count_credential_failure(socket, reason)
+    attempts = socket.assigns.credential_failures
     backoff = Client.reconnect_backoff()
     delay = Enum.at(backoff, attempts - 1) || List.last(backoff) || 5_000
 
@@ -1010,12 +1019,10 @@ defmodule NervesHubLink.Socket do
 
     Alarms.set_alarm({NervesHubLink.Disconnected, [reason: {:unusable_credentials, reason}]})
 
-    maybe_cancel_timer(socket.assigns[:credentials_timer])
+    maybe_cancel_timer(socket.assigns.credentials_timer)
     timer = Process.send_after(self(), :retry_credentials, delay)
 
-    socket
-    |> assign(credentials_timer: timer)
-    |> count_credential_failure(reason)
+    assign(socket, credentials_timer: timer)
   end
 
   defp resume_connecting(socket) do

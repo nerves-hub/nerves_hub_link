@@ -27,6 +27,14 @@ defmodule NervesHubLink.SocketCredentialsTest do
   alias Slipstream.Commands.OpenConnection
 
   @wss URI.parse("wss://nh.test/socket/websocket")
+  # How Mint reports a server that refused the device's certificate.
+  @unknown_ca {:error,
+               %Mint.TransportError{
+                 reason:
+                   {:tls_alert,
+                    {:unknown_ca,
+                     ~c"TLS client: In state cipher received SERVER ALERT: Fatal - Unknown CA\n"}}
+               }}
   # The test server's certificate names no host, so the device doesn't check
   # it. Only the device's own certificate is under test.
   @base_ssl [verify: :verify_none, versions: [:"tlsv1.2"]]
@@ -157,7 +165,52 @@ defmodule NervesHubLink.SocketCredentialsTest do
       assert socket.assigns.credential_failures == 2
     end
 
-    test "reconnects as before with a config build/0 didn't build", %{credentials: credentials} do
+    test "after a failed handshake, builds the credentials from what the client recovered", %{
+      credentials: credentials
+    } do
+      rejected = TLSCredentials.generate()
+      start_supervised!({ScriptedConfigurator, [{:ssl, cert: rejected.cert, key: rejected.key}]})
+
+      # The client resets the chip, after which it holds a certificate the
+      # server takes.
+      stub(ClientMock, :handle_unusable_credentials, fn _reason, _attempts ->
+        ScriptedConfigurator.script([{:ssl, cert: credentials.cert, key: credentials.key}])
+      end)
+
+      {:ok, socket} =
+        Socket.handle_disconnect(
+          @unknown_ca,
+          disconnected_socket(cert: rejected.cert, key: rejected.key)
+        )
+
+      assert socket.assigns.config.ssl[:cert] == credentials.cert
+      assert socket.channel_config.mint_opts[:transport_opts][:cert] == credentials.cert
+    end
+
+    test "counts a failed handshake once when what's built after it is refused", %{
+      credentials: credentials
+    } do
+      report_unusable_credentials()
+      start_supervised!({ScriptedConfigurator, [{:ssl, cert: ""}]})
+
+      {:ok, socket} =
+        Socket.handle_disconnect(
+          @unknown_ca,
+          disconnected_socket(cert: credentials.cert, key: credentials.key)
+        )
+
+      assert_received {:unusable_credentials, {:handshake_failed, {:tls_alert, _alert}}, 1}
+      refute_received {:unusable_credentials, _reason, _attempts}
+      assert socket.assigns.credential_failures == 1
+      assert socket.assigns.credentials_timer
+
+      {:noreply, _socket} = Socket.handle_info(:retry_credentials, socket)
+      assert_received {:unusable_credentials, {:cert, :empty}, 2}
+    end
+
+    test "reconnects with its own credentials for a config build/0 didn't build", %{
+      credentials: credentials
+    } do
       socket = disconnected_socket(cert: credentials.cert, key: credentials.key)
       socket = put_in(socket.assigns.config.build, nil)
 
