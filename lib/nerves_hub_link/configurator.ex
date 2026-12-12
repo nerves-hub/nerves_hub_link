@@ -34,19 +34,20 @@ defmodule NervesHubLink.Configurator do
 
   The socket checks the credentials before every connection attempt with
   `check_credentials/1`, and won't dial with ones it can see are unusable, such
-  as an empty `:cert`. When they are, or when the server refuses them in the
-  TLS handshake, it builds them again with `refresh_credentials/1`, and waits
-  the reconnect backoff between tries. So `c:build/1` may run more than once,
-  and has to be safe to run again. A configurator that can rebuild its
-  credentials more cheaply than with `c:build/1` can implement `c:refresh/1`.
+  as an empty `:cert`. When they are, or when they fail in the TLS handshake
+  (the server refuses them, or the key can't sign), it builds them again with
+  `refresh_credentials/1`, and waits the reconnect backoff between tries. So
+  `c:build/1` may run more than once, and has to be safe to run again. A
+  configurator that can rebuild its credentials more cheaply than with
+  `c:build/1` can implement `c:refresh/1`.
 
   A failure's reason is logged, so return `{:error, reason}`, or raise a
   `RuntimeError` with a message, to say what went wrong. Any other exception
   is logged by its module only, and an exit by its kind, since what they carry
   can hold the key or the shared secret.
 
-  Each time building them again doesn't help, or the server refuses credentials
-  that passed the check in the TLS handshake, the app's client hears about it
+  Each time building them again doesn't help, or credentials that passed the
+  check fail in the TLS handshake, the app's client hears about it
   through `c:NervesHubLink.Client.handle_unusable_credentials/2`, with how many
   times in a row it's happened since the device last connected. That's the
   place to reset the hardware, or to reboot after a limit high enough that a
@@ -161,7 +162,7 @@ defmodule NervesHubLink.Configurator do
 
   @doc """
   Builds the credentials again, before a connection attempt, when they were
-  unusable or the server refused them in the last attempt's TLS handshake.
+  unusable or failed in the last attempt's TLS handshake.
 
   Optional. It receives the current config, and only the `:ssl` options of the
   result are used. Without it, `c:build/1` runs again from the SSL options as
@@ -219,8 +220,8 @@ defmodule NervesHubLink.Configurator do
   Builds the connection's credentials again.
 
   The socket calls this before a connection attempt when the credentials are
-  unusable or the server refused them in the last attempt's TLS handshake. It
-  calls the configurator's `c:refresh/1` if it has one, otherwise `c:build/1`
+  unusable or failed in the last attempt's TLS handshake. It calls the
+  configurator's `c:refresh/1` if it has one, otherwise `c:build/1`
   from the SSL options as they were before the configurator added anything,
   and takes only the `:ssl` options of the result, so public keys NervesHub
   sent since startup are kept. A config whose configurator failed in `build/0`

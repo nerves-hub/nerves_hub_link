@@ -5,7 +5,7 @@
 defmodule NervesHubLink.SocketCredentialsTest do
   @moduledoc """
   Checks that the socket won't dial with credentials it can see are unusable,
-  and builds them again when they are, or when the server refuses them.
+  and builds them again when they are, or when they fail in the handshake.
   """
 
   # async: false because the ScriptedConfigurator is registered by name, Mox is
@@ -273,6 +273,25 @@ defmodule NervesHubLink.SocketCredentialsTest do
       # The server refused it, and the alert says so.
       assert {:tls_alert, {:unknown_ca, description}} = alert
       assert to_string(description) =~ "received SERVER ALERT"
+      assert_receive {:unusable_credentials, {:handshake_failed, _alert}, 2}, 5_000
+    end
+
+    test "tells the client each time the key can't sign", %{credentials: credentials} do
+      port = tls_listener(credentials.server)
+      report_unusable_credentials()
+
+      # A key held in a chip that has stopped answering.
+      unanswered = %{
+        algorithm: :ecdsa,
+        sign_fun: fn _message, _digest, _opts -> raise "the chip didn't answer" end
+      }
+
+      start_supervised!({ScriptedConfigurator, [{:ssl, cert: credentials.cert, key: unanswered}]})
+      start_socket(port, cert: credentials.cert, key: unanswered)
+
+      assert_receive {:unusable_credentials, {:handshake_failed, alert}, 1}, 5_000
+      assert {:tls_alert, {:handshake_failure, description}} = alert
+      assert to_string(description) =~ "generated CLIENT ALERT"
       assert_receive {:unusable_credentials, {:handshake_failed, _alert}, 2}, 5_000
     end
 

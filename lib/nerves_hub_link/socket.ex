@@ -910,10 +910,11 @@ defmodule NervesHubLink.Socket do
 
   # A handshake that failed with credentials that passed the check may still be
   # their fault: a key the hardware can no longer sign with, or a certificate
-  # read wrong. That shows as an alert the server sent, or as SSL options :ssl
-  # refused. An alert the device sent itself, refusing the server's certificate
-  # (say, before its clock is set), says nothing about its credentials, and is
-  # an ordinary failed attempt.
+  # read wrong. That shows as an alert the server sent, the alert the device
+  # sends when its key can't sign, or SSL options :ssl refused. Any other alert
+  # the device sent, such as refusing the server's certificate before its clock
+  # is set, says nothing about its credentials, and is an ordinary failed
+  # attempt.
   #
   # Building the credentials again doesn't fix every refusal: a chip that can no
   # longer sign passes the check every time. So a refusal counts as an attempt
@@ -933,9 +934,14 @@ defmodule NervesHubLink.Socket do
   defp after_failed_attempt(socket, _reason), do: with_usable_credentials(socket, false)
 
   # :ssl words an alert the server sent as "received SERVER ALERT", and one the
-  # device sent as "generated CLIENT ALERT".
-  defp credentials_refused?({:tls_alert, {_alert, description}}) do
-    description |> IO.chardata_to_string() |> String.contains?("received SERVER ALERT")
+  # device sent as "generated CLIENT ALERT". When signing with the key raises,
+  # in an engine or a sign_fun, the device sends a handshake failure that names
+  # the key as unacceptable (unacceptable_ecdsa_key, say).
+  defp credentials_refused?({:tls_alert, {alert, description}}) do
+    description = IO.chardata_to_string(description)
+
+    String.contains?(description, "received SERVER ALERT") or
+      (alert == :handshake_failure and description =~ ~r/unacceptable_\w+_key/)
   end
 
   defp credentials_refused?({:options, _option}), do: true

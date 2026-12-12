@@ -163,12 +163,12 @@ defmodule NervesHubLink.Client do
 
     * what's wrong with them, from `NervesHubLink.Configurator.check_credentials/1`, when
       building them again didn't fix them
-    * `{:handshake_failed, reason}`, when the server refused credentials that passed the check
-      in the TLS handshake, such as ones with a key the hardware can no longer sign with, or
-      `:ssl` refused their options. A TLS alert isn't authenticated, so anything on the
-      network path, such as a captive portal or a proxy, can send one worded as the server's.
-      The device refusing the server's certificate, such as before its clock is set, isn't
-      counted.
+    * `{:handshake_failed, reason}`, when credentials that passed the check failed in the TLS
+      handshake: the server refused them, the key couldn't sign, as when the chip that holds
+      it stops answering, or `:ssl` refused their options. A TLS alert isn't authenticated,
+      so anything on the network path, such as a captive portal or a proxy, can send one
+      worded as the server's. The device refusing the server's certificate, such as before
+      its clock is set, isn't counted.
 
   `attempts` counts these in a row, starting at 1, and starts again once the device connects.
 
@@ -341,7 +341,7 @@ defmodule NervesHubLink.Client do
 
   @doc """
   This function is called internally by NervesHubLink when the connection's credentials still
-  can't be used after being built again, or the server refused ones that passed the check.
+  can't be used after being built again, or ones that passed the check failed in a handshake.
   """
   @spec handle_unusable_credentials(term(), pos_integer()) :: :ok
   def handle_unusable_credentials(reason, attempts) do
