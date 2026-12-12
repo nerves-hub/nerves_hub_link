@@ -34,11 +34,11 @@ defmodule NervesHubLink.Configurator do
 
   The socket checks the credentials before every connection attempt with
   `check_credentials/1`, and won't dial with ones it can see are unusable, such
-  as an empty `:cert`. When they are, or when an attempt fails in its TLS
-  handshake, it builds them again with `refresh_credentials/1`, and waits the
-  reconnect backoff between tries. So `c:build/1` may run more than once, and
-  has to be safe to run again. A configurator that can rebuild its credentials
-  more cheaply than with `c:build/1` can implement `c:refresh/1`.
+  as an empty `:cert`. When they are, or when the server refuses them in the
+  TLS handshake, it builds them again with `refresh_credentials/1`, and waits
+  the reconnect backoff between tries. So `c:build/1` may run more than once,
+  and has to be safe to run again. A configurator that can rebuild its
+  credentials more cheaply than with `c:build/1` can implement `c:refresh/1`.
 
   A failure's reason is logged, so return `{:error, reason}`, or raise a
   `RuntimeError` with a message, to say what went wrong. Any other exception
@@ -105,6 +105,11 @@ defmodule NervesHubLink.Configurator do
     they were before it added any (`:base_ssl`), and whether it `:failed`, in
     which case the socket won't connect with the config. It's `nil` for a
     config `build/0` didn't build.
+
+    A config with `:build` has its credentials built again from these, and
+    after a failed boot build is replaced whole, so changes an app makes to it
+    after `build/0` don't last. Make them in a configurator instead, or set
+    `:build` to `nil` to have the config used as given.
     """
     @type build() :: %{
             configurator: module(),
@@ -156,7 +161,7 @@ defmodule NervesHubLink.Configurator do
 
   @doc """
   Builds the credentials again, before a connection attempt, when they were
-  unusable or the last attempt failed in its TLS handshake.
+  unusable or the server refused them in the last attempt's TLS handshake.
 
   Optional. It receives the current config, and only the `:ssl` options of the
   result are used. Without it, `c:build/1` runs again from the SSL options as
@@ -214,16 +219,16 @@ defmodule NervesHubLink.Configurator do
   Builds the connection's credentials again.
 
   The socket calls this before a connection attempt when the credentials are
-  unusable or the last attempt failed in its TLS handshake. It calls the
-  configurator's `c:refresh/1` if it has one, otherwise `c:build/1` from the SSL
-  options as they were before the configurator added anything, and takes only
-  the `:ssl` options of the result, so public keys NervesHub sent since startup
-  are kept. A config whose configurator failed in `build/0` has never connected,
-  so it is built again whole and replaced, keeping whatever else the configurator
-  sets for the connection, such as a shared secret's headers, CA certificates or
-  public keys.
-  Returns `{:error, :no_configurator}` for a config `build/0` didn't build, such
-  as one passed to `NervesHubLink.Supervisor` directly.
+  unusable or the server refused them in the last attempt's TLS handshake. It
+  calls the configurator's `c:refresh/1` if it has one, otherwise `c:build/1`
+  from the SSL options as they were before the configurator added anything,
+  and takes only the `:ssl` options of the result, so public keys NervesHub
+  sent since startup are kept. A config whose configurator failed in `build/0`
+  has never connected, so it is built again whole and replaced, keeping
+  whatever else the configurator sets for the connection, such as a shared
+  secret's headers, CA certificates or public keys. Returns
+  `{:error, :no_configurator}` for a config with no `:build`, such as one an
+  app built without `build/0`.
   """
   @spec refresh_credentials(Config.t()) :: {:ok, Config.t()} | {:error, term()}
   def refresh_credentials(%Config{build: nil}), do: {:error, :no_configurator}

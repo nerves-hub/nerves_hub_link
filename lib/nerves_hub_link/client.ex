@@ -341,7 +341,7 @@ defmodule NervesHubLink.Client do
 
   @doc """
   This function is called internally by NervesHubLink when the connection's credentials still
-  can't be used after being built again, or a handshake failed with ones that passed the check.
+  can't be used after being built again, or the server refused ones that passed the check.
   """
   @spec handle_unusable_credentials(term(), pos_integer()) :: :ok
   def handle_unusable_credentials(reason, attempts) do

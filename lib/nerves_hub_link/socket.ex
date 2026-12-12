@@ -843,7 +843,7 @@ defmodule NervesHubLink.Socket do
     end
   end
 
-  # Sent by wait_for_credentials/2. A device that went to sleep meanwhile
+  # Sent by wait_for_credentials/3. A device that went to sleep meanwhile
   # reconnects when it wakes, and the credentials are checked then.
   def handle_info(:retry_credentials, %{assigns: %{asleep: true}} = socket) do
     {:noreply, assign(socket, credentials_timer: nil)}
@@ -952,8 +952,8 @@ defmodule NervesHubLink.Socket do
   # with them can only fail, and the server can't tell which device it was. It
   # waits out the reconnect backoff and builds them again (`:retry_credentials`).
   #
-  # `rebuild?` builds them again before checking, for an attempt whose
-  # handshake failed, since the check can't see every bad credential.
+  # `rebuild?` builds them again before checking, for an attempt the server
+  # refused, since the check can't see every bad credential.
   # `counted: true` says that attempt has been counted already, so the check
   # refusing what's built after it isn't counted again.
   defp with_usable_credentials(socket, rebuild?, opts \\ []) do
