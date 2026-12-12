@@ -21,7 +21,7 @@ defmodule NervesHubLink.Client do
   - `c:firmware_validated?/0` - checks if the current firmware has been validated
   - `c:handle_error/1` - a firmware update has failed
   - `c:handle_fwup_message/1` - a message has been received by `NervesHubLink.UpdateManager`
-  - `c:handle_unusable_credentials/2` - the connection's credentials can't be used, so NervesHubLink isn't connecting
+  - `c:handle_unusable_credentials/2` - the connection's credentials don't work, so NervesHubLink isn't connecting
   - `c:identify/0` - a request received from NervesHub to identify the device (eg. blink leds)
   - `c:reboot/0` - a request received from NervesHub to reboot the device
   - `c:reconnect_backoff/0` - how NervesHubLink should handle reconnection backoffs
@@ -156,16 +156,23 @@ defmodule NervesHubLink.Client do
   @callback handle_error(any()) :: :ok
 
   @doc """
-  Optional callback when the connection's credentials can't be used and building them again
-  didn't fix them, so NervesHubLink isn't connecting.
+  Optional callback when the connection's credentials don't work, so NervesHubLink isn't
+  connecting.
 
-  `reason` is what's wrong with them, from `NervesHubLink.Configurator.check_credentials/1`.
-  `attempts` counts the times in a row that building them again hasn't helped, starting at 1,
-  and starts again once they work.
+  `reason` is one of:
 
-  Whatever this returns, NervesHubLink builds them again after the reconnect backoff. Use it
-  for the recovery only your device knows, such as resetting the chip that holds the key, or
-  calling `Nerves.Runtime.reboot/0` once `attempts` passes a limit you choose.
+    * what's wrong with them, from `NervesHubLink.Configurator.check_credentials/1`, when
+      building them again didn't fix them
+    * `{:handshake_failed, reason}`, when a connection with credentials that passed the check
+      failed in its TLS handshake, such as with a key the hardware can no longer sign with. A
+      handshake can also fail because of the server, and a `{:tls_alert, {alert, description}}`
+      reason's description says which side sent the alert.
+
+  `attempts` counts these in a row, starting at 1, and starts again once the device connects.
+
+  Whatever this returns, NervesHubLink builds the credentials again before the next attempt.
+  Use it for the recovery only your device knows, such as resetting the chip that holds the
+  key, or calling `Nerves.Runtime.reboot/0` once `attempts` passes a limit you choose.
 
   It runs in the socket's process, so return quickly.
   """

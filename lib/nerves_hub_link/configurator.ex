@@ -36,10 +36,11 @@ defmodule NervesHubLink.Configurator do
   has to be safe to run again. A configurator that can rebuild its credentials
   more cheaply than with `c:build/1` can implement `c:refresh/1`.
 
-  Each time building them again doesn't help, the app's client hears about it
-  through `c:NervesHubLink.Client.handle_unusable_credentials/2`, with how many
-  times in a row it's happened. That's the place to reset the hardware, or to
-  reboot after enough attempts.
+  Each time building them again doesn't help, or a TLS handshake fails with
+  credentials that passed the check, the app's client hears about it through
+  `c:NervesHubLink.Client.handle_unusable_credentials/2`, with how many times
+  in a row it's happened since the device last connected. That's the place to
+  reset the hardware, or to reboot after enough attempts.
   """
 
   alias __MODULE__.Config

@@ -18,9 +18,12 @@ defmodule NervesHubLink.SocketCredentialsTest do
   alias NervesHubLink.ClientMock
   alias NervesHubLink.ClientStub
   alias NervesHubLink.Configurator.Config
+  alias NervesHubLink.FwupConfig
   alias NervesHubLink.Socket
   alias NervesHubLink.Support.ScriptedConfigurator
   alias NervesHubLink.Support.TLSCredentials
+  alias NervesHubLink.UpdateManager
+  alias NervesHubLink.UpdateManager.UpdaterMock
   alias Slipstream.Commands.OpenConnection
 
   @wss URI.parse("wss://nh.test/socket/websocket")
@@ -117,7 +120,9 @@ defmodule NervesHubLink.SocketCredentialsTest do
       assert_receive :retry_credentials
       {:noreply, socket} = Socket.handle_info(:retry_credentials, socket)
 
-      assert socket.assigns.credential_failures == 0
+      # Kept until the device connects, so a handshake that fails next counts
+      # on from here.
+      assert socket.assigns.credential_failures == 1
       assert_receive {:__slipstream_command__, %OpenConnection{config: config}}
       assert config.mint_opts[:transport_opts][:cert] == credentials.cert
     end
@@ -149,7 +154,7 @@ defmodule NervesHubLink.SocketCredentialsTest do
 
       {:noreply, socket} = Socket.handle_info(:retry_credentials, socket)
       refute_received {:unusable_credentials, _reason, _attempts}
-      assert socket.assigns.credential_failures == 0
+      assert socket.assigns.credential_failures == 2
     end
 
     test "reconnects as before with a config build/0 didn't build", %{credentials: credentials} do
@@ -198,6 +203,55 @@ defmodule NervesHubLink.SocketCredentialsTest do
       assert_receive {:tls_handshake, {:error, _reason}}, 5_000
       assert_receive {:tls_handshake, {:ok, peer_cert}}, 5_000
       assert peer_cert == credentials.cert
+    end
+
+    test "tells the client each time a handshake fails with credentials that pass the check", %{
+      credentials: credentials
+    } do
+      port = tls_listener(credentials.server)
+      report_unusable_credentials()
+
+      # A certificate and key that look usable, from a CA the server doesn't
+      # trust, as a chip that can no longer sign would look.
+      rejected = TLSCredentials.generate()
+      start_supervised!({ScriptedConfigurator, [{:ssl, cert: rejected.cert, key: rejected.key}]})
+      start_socket(port, cert: rejected.cert, key: rejected.key)
+
+      assert_receive {:unusable_credentials, {:handshake_failed, alert}, 1}, 5_000
+      # The server refused it, and the alert says so.
+      assert {:tls_alert, {:unknown_ca, description}} = alert
+      assert to_string(description) =~ "received SERVER ALERT"
+      assert_receive {:unusable_credentials, {:handshake_failed, _alert}, 2}, 5_000
+    end
+
+    test "starts counting again once the device connects", %{credentials: credentials} do
+      # Joining the device channel asks the update manager what's downloading.
+      start_supervised!(%{
+        id: UpdateManager,
+        start:
+          {UpdateManager, :start_link,
+           [
+             {%FwupConfig{fwup_devpath: "/tmp/fwup_output", fwup_task: "upgrade"}, UpdaterMock},
+             [name: UpdateManager]
+           ]}
+      })
+
+      port = tls_listener(credentials.server, upgrade: true)
+      report_unusable_credentials()
+      test_pid = self()
+      stub(ClientMock, :connected, fn -> send(test_pid, :connected) end)
+
+      rejected = TLSCredentials.generate()
+
+      start_supervised!(
+        {ScriptedConfigurator, [{:ssl, cert: credentials.cert, key: credentials.key}]}
+      )
+
+      start_socket(port, cert: rejected.cert, key: rejected.key)
+
+      assert_receive {:unusable_credentials, {:handshake_failed, _alert}, 1}, 5_000
+      assert_receive :connected, 5_000
+      assert :sys.get_state(Socket).assigns.credential_failures == 0
     end
 
     test "won't dial with a config the configurator couldn't build, then uses all of the new one",
@@ -301,8 +355,9 @@ defmodule NervesHubLink.SocketCredentialsTest do
   end
 
   # Reports every handshake to the test: the certificate the device sent, or
-  # why it failed. After one that succeeds, it reports the upgrade request too.
-  defp tls_listener(server_opts) do
+  # why it failed. After one that succeeds, it reports the upgrade request too,
+  # and with `upgrade: true` accepts it, so the socket connects.
+  defp tls_listener(server_opts, listener_opts \\ []) do
     opts =
       server_opts ++
         [
@@ -318,31 +373,44 @@ defmodule NervesHubLink.SocketCredentialsTest do
     {:ok, {_address, port}} = :ssl.sockname(listener)
 
     test_pid = self()
-    spawn_link(fn -> accept_loop(listener, test_pid, []) end)
+    upgrade? = Keyword.get(listener_opts, :upgrade, false)
+    spawn_link(fn -> accept_loop(listener, {test_pid, upgrade?}, []) end)
     on_exit(fn -> :ssl.close(listener) end)
 
     port
   end
 
-  defp accept_loop(listener, test_pid, open) do
+  defp accept_loop(listener, {test_pid, upgrade?} = report, open) do
     with {:ok, transport} <- :ssl.transport_accept(listener) do
       case :ssl.handshake(transport, 5_000) do
         {:ok, socket} ->
           send(test_pid, {:tls_handshake, :ssl.peercert(socket)})
-          report_upgrade_request(socket, test_pid)
-          accept_loop(listener, test_pid, [socket | open])
+          report_upgrade_request(socket, test_pid, upgrade?)
+          accept_loop(listener, report, [socket | open])
 
         {:error, reason} ->
           send(test_pid, {:tls_handshake, {:error, reason}})
-          accept_loop(listener, test_pid, open)
+          accept_loop(listener, report, open)
       end
     end
   end
 
-  defp report_upgrade_request(socket, test_pid) do
+  defp report_upgrade_request(socket, test_pid, upgrade?) do
     with {:ok, request} <- :ssl.recv(socket, 0, 2_000) do
       send(test_pid, {:upgrade_request, request})
+      if upgrade?, do: accept_upgrade(socket, request)
     end
+  end
+
+  defp accept_upgrade(socket, request) do
+    [_, key] = Regex.run(~r/sec-websocket-key:\s*(\S+)/i, request)
+    accept = Base.encode64(:crypto.hash(:sha, key <> "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+
+    :ssl.send(socket, [
+      "HTTP/1.1 101 Switching Protocols\r\n",
+      "upgrade: websocket\r\nconnection: Upgrade\r\n",
+      "sec-websocket-accept: #{accept}\r\n\r\n"
+    ])
   end
 
   # Alarms are handled asynchronously, so a single read races with the socket.
