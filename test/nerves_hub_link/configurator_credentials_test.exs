@@ -192,6 +192,25 @@ defmodule NervesHubLink.ConfiguratorCredentialsTest do
                Configurator.refresh_credentials(config)
     end
 
+    test "keeps only the module of an exception that may hold what the configurator was given" do
+      leaks = fn config -> Keyword.fetch!([secret: "the shared secret"], config.ssl[:missing]) end
+      start_supervised!({ScriptedConfigurator, [{:config, leaks}]})
+      config = %{tls_config(cert: "") | build: built_by(ScriptedConfigurator)}
+
+      assert {:error, {:raised, KeyError}} = Configurator.refresh_credentials(config)
+    end
+
+    test "keeps only the kind of an exit, not the call that exited" do
+      exits = fn _config ->
+        exit({:timeout, {GenServer, :call, [:chip, {:sign, "the device's key"}, 5_000]}})
+      end
+
+      start_supervised!({ScriptedConfigurator, [{:config, exits}]})
+      config = %{tls_config(cert: "") | build: built_by(ScriptedConfigurator)}
+
+      assert {:error, {:exit, :timeout}} = Configurator.refresh_credentials(config)
+    end
+
     test "keeps a configurator's unexpected return out of the error" do
       returned = {:ok, %Config{ssl: [key: {:ECPrivateKey, "the device's key"}]}}
       start_supervised!({ScriptedConfigurator, [{:return, returned}]})

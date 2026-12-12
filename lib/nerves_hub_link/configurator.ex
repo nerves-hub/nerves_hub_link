@@ -36,6 +36,11 @@ defmodule NervesHubLink.Configurator do
   has to be safe to run again. A configurator that can rebuild its credentials
   more cheaply than with `c:build/1` can implement `c:refresh/1`.
 
+  A failure's reason is logged, so return `{:error, reason}`, or raise a
+  `RuntimeError` with a message, to say what went wrong. Any other exception
+  is logged by its module only, and an exit by its kind, since what they carry
+  can hold the key or the shared secret.
+
   Each time building them again doesn't help, or a TLS handshake fails with
   credentials that passed the check, the app's client hears about it through
   `c:NervesHubLink.Client.handle_unusable_credentials/2`, with how many times
@@ -148,9 +153,10 @@ defmodule NervesHubLink.Configurator do
   Builds the credentials again, before a connection attempt, when they were
   unusable or the last attempt failed in its TLS handshake.
 
-  Optional. Without it, `c:build/1` runs again from the SSL options as they
-  were before it added credentials. Only the `:ssl` options of the result are
-  used.
+  Optional. It receives the current config, and only the `:ssl` options of the
+  result are used. Without it, `c:build/1` runs again from the SSL options as
+  they were before the configurator added credentials. Until `c:build/1` has
+  succeeded once, `c:build/1` runs instead of this.
   """
   @callback refresh(Config.t()) :: Config.t() | {:error, reason :: term()}
 
@@ -203,23 +209,15 @@ defmodule NervesHubLink.Configurator do
   Builds the connection's credentials again.
 
   The socket calls this before a connection attempt when the credentials are
-  unusable, or when the last attempt failed in its TLS handshake. It calls the
-  configurator's `c:refresh/1` if it has one. Otherwise it runs the
-  configurator's `c:build/1` again, from the SSL options as they were before the
-  configurator added anything.
-
-  Only the SSL options of the result are taken. The rest of the config may have
-  changed since NervesHubLink started (public keys NervesHub sent, for
-  example), and stays as it is.
-
-  A config whose configurator failed when `build/0` ran is
-  different: nothing has connected with it, so it's built again whole, as
-  `build/0` builds it, and the result replaces it. That way whatever else the
-  configurator sets, such as a shared secret's headers, CA certificates or
-  public keys, isn't lost.
-
-  Returns `{:error, :no_configurator}` for a config `build/0` didn't build,
-  such as one passed to `NervesHubLink.Supervisor` directly.
+  unusable or the last attempt failed in its TLS handshake. It calls the
+  configurator's `c:refresh/1` if it has one, otherwise `c:build/1` from the SSL
+  options as they were before the configurator added anything, and takes only
+  the `:ssl` options of the result, so public keys NervesHub sent since startup
+  are kept. A config whose configurator failed in `build/0` has never connected,
+  so it is built again whole and replaced, keeping whatever else the configurator
+  sets, such as a shared secret's headers, CA certificates or public keys.
+  Returns `{:error, :no_configurator}` for a config `build/0` didn't build, such
+  as one passed to `NervesHubLink.Supervisor` directly.
   """
   @spec refresh_credentials(Config.t()) :: {:ok, Config.t()} | {:error, term()}
   def refresh_credentials(%Config{build: nil}), do: {:error, :no_configurator}
@@ -248,19 +246,28 @@ defmodule NervesHubLink.Configurator do
 
   # A configurator talks to hardware, so whatever goes wrong in it is an
   # error to try again later, not a crash.
+  #
+  # The reason is logged, and a term the configurator didn't choose as its
+  # reason can hold what it was given, such as the key or the shared secret:
+  # an unexpected return, a KeyError or MatchError built from the config, or
+  # an exit carrying the call that failed. So only a RuntimeError's message,
+  # which the configurator wrote, is kept whole.
   defp call_configurator(configurator, function, config) do
     case apply(configurator, function, [config]) do
       %Config{} = config -> {:ok, config}
       {:error, _reason} = error -> error
-      # Not the term itself: it may hold the key or the shared secret, and the
-      # reason is logged.
       _other -> {:error, :unexpected_return}
     end
   rescue
-    exception -> {:error, exception}
+    exception in RuntimeError -> {:error, exception}
+    exception -> {:error, {:raised, exception.__struct__}}
   catch
-    :exit, reason -> {:error, {:exit, reason}}
+    :exit, reason -> {:error, {:exit, exit_kind(reason)}}
   end
+
+  defp exit_kind(reason) when is_atom(reason), do: reason
+  defp exit_kind({reason, _call}) when is_atom(reason), do: reason
+  defp exit_kind(_reason), do: :other
 
   # The socket's transport options carry a copy of the SSL options; see
   # add_socket_opts/1.
