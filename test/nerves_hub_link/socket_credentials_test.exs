@@ -276,6 +276,9 @@ defmodule NervesHubLink.SocketCredentialsTest do
       assert_receive {:unusable_credentials, {:handshake_failed, _alert}, 2}, 5_000
     end
 
+    # :ssl takes a key given as a sign_fun from OTP 27. OTP 26 refuses it as an
+    # option, which is counted too, but isn't what this test is for.
+    @tag :sign_fun
     test "tells the client each time the key can't sign", %{credentials: credentials} do
       port = tls_listener(credentials.server)
       report_unusable_credentials()

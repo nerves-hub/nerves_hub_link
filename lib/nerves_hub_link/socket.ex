@@ -958,8 +958,9 @@ defmodule NervesHubLink.Socket do
   # with them can only fail, and the server can't tell which device it was. It
   # waits out the reconnect backoff and builds them again (`:retry_credentials`).
   #
-  # `rebuild?` builds them again before checking, for an attempt the server
-  # refused, since the check can't see every bad credential.
+  # `rebuild?` builds them again before checking, for a retry or an attempt
+  # whose credentials failed in the handshake, since the check can't see every
+  # bad credential.
   # `counted: true` says that attempt has been counted already, so the check
   # refusing what's built after it isn't counted again.
   defp with_usable_credentials(socket, rebuild?, opts \\ []) do
