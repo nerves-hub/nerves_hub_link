@@ -5,7 +5,7 @@
 defmodule NervesHubLink.SocketCredentialsTest do
   @moduledoc """
   Checks that the socket won't dial with credentials it can see are unusable,
-  and builds them again when they are, or when a handshake fails.
+  and builds them again when they are, or when the server refuses them.
   """
 
   # async: false because the ScriptedConfigurator is registered by name, Mox is
