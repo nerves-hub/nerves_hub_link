@@ -26,7 +26,11 @@ defmodule NervesHubLink.Configurator do
   a crypto chip that's busy at boot, a TPM still initializing. A configurator
   that can't build them returns `{:error, reason}` from `c:build/1`, or raises,
   and NervesHubLink carries on without them rather than stopping. It doesn't
-  connect until `c:build/1` succeeds, and then uses everything it built.
+  connect until `c:build/1` succeeds, and then connects with everything it
+  built. The firmware update settings (`:fwup_devpath`, `:fwup_task`,
+  `:fwup_extra_options`, `:fwup_env`, `:updater`) and `:data_path` are read
+  once, as NervesHubLink starts, so until it restarts they're what the config
+  held before the configurator ran.
 
   The socket checks the credentials before every connection attempt with
   `check_credentials/1`, and won't dial with ones it can see are unusable, such
@@ -215,7 +219,8 @@ defmodule NervesHubLink.Configurator do
   the `:ssl` options of the result, so public keys NervesHub sent since startup
   are kept. A config whose configurator failed in `build/0` has never connected,
   so it is built again whole and replaced, keeping whatever else the configurator
-  sets, such as a shared secret's headers, CA certificates or public keys.
+  sets for the connection, such as a shared secret's headers, CA certificates or
+  public keys.
   Returns `{:error, :no_configurator}` for a config `build/0` didn't build, such
   as one passed to `NervesHubLink.Supervisor` directly.
   """
