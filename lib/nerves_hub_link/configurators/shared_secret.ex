@@ -30,6 +30,18 @@ defmodule NervesHubLink.Configurator.SharedSecret do
   end
 
   @doc """
+  Available when a key and a secret are configured, either in
+  `config :nerves_hub_link, :shared_secret` or in the device's KV.
+  """
+  @impl NervesHubLink.Configurator
+  def available?(%Config{shared_secret: shared_secret}) do
+    {key, secret} = credentials(shared_secret || [])
+    present?(key) and present?(secret)
+  end
+
+  defp present?(value), do: is_binary(value) and value != ""
+
+  @doc """
   Generate headers for Shared Secret Auth.
 
   Accepts an optional `server_time` hint — a `DateTime` previously
@@ -60,8 +72,21 @@ defmodule NervesHubLink.Configurator.SharedSecret do
     alg =
       "#{opts[:signature_version]}-HMAC-#{opts[:key_digest]}-#{opts[:key_iterations]}-#{opts[:key_length]}"
 
-    # Lookup device first then product
-    # TODO: Support saving to file?
+    {key, secret} = credentials(opts)
+
+    salt = create_salt(opts[:signature_version], alg, key, opts[:signed_at])
+
+    [
+      {"x-nh-alg", alg},
+      {"x-nh-key", key},
+      {"x-nh-time", to_string(opts[:signed_at])},
+      {"x-nh-signature", Plug.Crypto.sign(secret, salt, opts[:identifier], opts)}
+    ]
+  end
+
+  # Lookup device first then product
+  # TODO: Support saving to file?
+  defp credentials(opts) do
     key =
       KV.get("nh_shared_key") || opts[:key] ||
         KV.get("nh_shared_product_key") || opts[:product_key]
@@ -75,14 +100,7 @@ defmodule NervesHubLink.Configurator.SharedSecret do
           KV.get("nh_shared_secret") || opts[:secret]
       end
 
-    salt = create_salt(opts[:signature_version], alg, key, opts[:signed_at])
-
-    [
-      {"x-nh-alg", alg},
-      {"x-nh-key", key},
-      {"x-nh-time", to_string(opts[:signed_at])},
-      {"x-nh-signature", Plug.Crypto.sign(secret, salt, opts[:identifier], opts)}
-    ]
+    {key, secret}
   end
 
   @doc """
