@@ -169,8 +169,8 @@ defmodule NervesHubLink.Client do
       so anything on the network path, such as a captive portal or a proxy, can send one
       worded as the server's. The device refusing the server's certificate, such as before
       its clock is set, isn't counted.
-    * `:build_timeout`, when building them again, with this callback before it, took more
-      than 30 seconds and was stopped, or `:build_crashed`, when it exited. Either is
+    * `:build_timeout`, when building them again, with this callback in the same task, took
+      more than 30 seconds and was stopped, or `:build_crashed`, when it exited. Either is
       reported as the next build starts.
 
   `attempts` counts these in a row, starting at 1, and starts again once the device connects.
