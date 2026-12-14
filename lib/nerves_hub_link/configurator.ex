@@ -41,6 +41,12 @@ defmodule NervesHubLink.Configurator do
   configurator that can rebuild its credentials more cheaply than with
   `c:build/1` can implement `c:refresh/1`.
 
+  It builds them in a task of its own, so the socket goes on answering
+  meanwhile, and stops a build that takes more than 30 seconds, which counts as
+  an attempt that failed. Stopping it may not stop a program it started, so a
+  configurator that runs one, such as `p11tool`, should give it a timeout of its
+  own.
+
   A failure's reason is logged, so return `{:error, reason}`, or raise a
   `RuntimeError` with a message, to say what went wrong. Any other exception
   is logged by its module only, and an exit by its kind, since what they carry

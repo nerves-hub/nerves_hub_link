@@ -83,6 +83,8 @@ defmodule NervesHubLink.Supervisor do
         error_report_collector(),
         {UpdateManager, {fwup_config, config.updater}},
         {ArchiveManager, config},
+        # Before the socket, which builds its credentials again in tasks under it.
+        {Task.Supervisor, name: NervesHubLink.CredentialsTaskSupervisor},
         {Socket, config},
         {Task.Supervisor, name: SupportScriptsTaskSupervisor},
         SupportScriptsManager

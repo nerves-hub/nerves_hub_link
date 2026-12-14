@@ -48,6 +48,8 @@ defmodule NervesHubLink.SocketCredentialsTest do
     stub(ClientMock, :firmware_validated?, fn -> true end)
     stub(ClientMock, :firmware_auto_revert_detected?, fn -> false end)
 
+    start_supervised!({Task.Supervisor, name: NervesHubLink.CredentialsTaskSupervisor})
+
     on_exit(fn -> Alarms.clear_alarm(NervesHubLink.Disconnected) end)
 
     %{credentials: TLSCredentials.generate()}
@@ -68,6 +70,7 @@ defmodule NervesHubLink.SocketCredentialsTest do
           disconnected_socket(cert: rejected.cert, key: rejected.key)
         )
 
+      socket = finish_build(socket)
       assert_received {:configurator_build, @base_ssl}
       assert socket.assigns.config.ssl[:cert] == credentials.cert
 
@@ -101,6 +104,7 @@ defmodule NervesHubLink.SocketCredentialsTest do
           disconnected_socket(cert: "", key: credentials.key)
         )
 
+      socket = finish_build(socket)
       assert_received {:configurator_build, _ssl}
       assert socket.assigns.credentials_timer
       assert socket.assigns.credential_failures == 1
@@ -124,8 +128,10 @@ defmodule NervesHubLink.SocketCredentialsTest do
           disconnected_socket(cert: "", key: credentials.key)
         )
 
+      socket = finish_build(socket)
       assert_receive :retry_credentials
       {:noreply, socket} = Socket.handle_info(:retry_credentials, socket)
+      socket = finish_build(socket)
 
       # Kept until the device connects, so a handshake that fails next counts
       # on from here.
@@ -154,12 +160,15 @@ defmodule NervesHubLink.SocketCredentialsTest do
           disconnected_socket(cert: "", key: credentials.key)
         )
 
+      socket = finish_build(socket)
       assert_received {:unusable_credentials, {:cert, :empty}, 1}
 
       {:noreply, socket} = Socket.handle_info(:retry_credentials, socket)
+      socket = finish_build(socket)
       assert_received {:unusable_credentials, {:cert, :undecodable}, 2}
 
       {:noreply, socket} = Socket.handle_info(:retry_credentials, socket)
+      socket = finish_build(socket)
       refute_received {:unusable_credentials, _reason, _attempts}
       assert socket.assigns.credential_failures == 2
     end
@@ -182,6 +191,7 @@ defmodule NervesHubLink.SocketCredentialsTest do
           disconnected_socket(cert: rejected.cert, key: rejected.key)
         )
 
+      socket = finish_build(socket)
       assert socket.assigns.config.ssl[:cert] == credentials.cert
       assert socket.channel_config.mint_opts[:transport_opts][:cert] == credentials.cert
     end
@@ -198,12 +208,14 @@ defmodule NervesHubLink.SocketCredentialsTest do
           disconnected_socket(cert: credentials.cert, key: credentials.key)
         )
 
+      socket = finish_build(socket)
       assert_received {:unusable_credentials, {:handshake_failed, {:tls_alert, _alert}}, 1}
       refute_received {:unusable_credentials, _reason, _attempts}
       assert socket.assigns.credential_failures == 1
       assert socket.assigns.credentials_timer
 
-      {:noreply, _socket} = Socket.handle_info(:retry_credentials, socket)
+      {:noreply, socket} = Socket.handle_info(:retry_credentials, socket)
+      _socket = finish_build(socket)
       assert_received {:unusable_credentials, {:cert, :empty}, 2}
     end
 
@@ -213,7 +225,8 @@ defmodule NervesHubLink.SocketCredentialsTest do
       socket = disconnected_socket(cert: credentials.cert, key: credentials.key)
       socket = put_in(socket.assigns.config.build, nil)
 
-      {:ok, _socket} = Socket.handle_disconnect(@unknown_ca, socket)
+      {:ok, socket} = Socket.handle_disconnect(@unknown_ca, socket)
+      _socket = finish_build(socket)
 
       assert_receive {:__slipstream_command__, %OpenConnection{config: config}}
       assert config.mint_opts[:transport_opts][:cert] == credentials.cert
@@ -408,7 +421,108 @@ defmodule NervesHubLink.SocketCredentialsTest do
     end
   end
 
+  describe "while the credentials are built" do
+    test "answers calls", %{credentials: credentials} do
+      port = tls_listener(credentials.server)
+      test_pid = self()
+
+      # A chip that takes its time to answer.
+      slow = fn config ->
+        send(test_pid, {:building, self()})
+
+        receive do
+          :answer -> %{config | ssl: config.ssl ++ [cert: credentials.cert, key: credentials.key]}
+        end
+      end
+
+      start_supervised!({ScriptedConfigurator, [{:config, slow}]})
+      start_socket(port, cert: "", key: credentials.key)
+
+      assert_receive {:building, build}
+      assert GenServer.call(Socket, {:check_connection, :socket}, 500) == false
+      refute NervesHubLink.connected?()
+
+      send(build, :answer)
+      assert_receive {:tls_handshake, result}, 5_000
+      assert result == {:ok, credentials.cert}
+    end
+
+    test "lets the client's callback call NervesHubLink", %{credentials: credentials} do
+      port = tls_listener(credentials.server)
+      test_pid = self()
+
+      stub(ClientMock, :handle_unusable_credentials, fn reason, attempts ->
+        send(test_pid, {:unusable_credentials, reason, attempts, NervesHubLink.connected?()})
+      end)
+
+      start_supervised!(
+        {ScriptedConfigurator,
+         [{:ssl, cert: ""}, {:ssl, cert: credentials.cert, key: credentials.key}]}
+      )
+
+      start_socket(port, cert: "", key: credentials.key)
+
+      assert_receive {:unusable_credentials, {:cert, :empty}, 1, false}, 1_000
+      assert_receive {:tls_handshake, {:ok, _cert}}, 5_000
+    end
+
+    test "stops one that takes too long, and tells the client", %{credentials: credentials} do
+      port = tls_listener(credentials.server)
+      report_unusable_credentials()
+      test_pid = self()
+
+      # A chip that never answers.
+      hung = fn _config ->
+        send(test_pid, {:building, self()})
+        Process.sleep(:infinity)
+      end
+
+      start_supervised!(
+        {ScriptedConfigurator,
+         [{:config, hung}, {:ssl, cert: credentials.cert, key: credentials.key}]}
+      )
+
+      start_socket(port, [cert: "", key: credentials.key],
+        socket: [credentials_build_timeout: 100]
+      )
+
+      assert_receive {:building, build}
+      assert_receive {:unusable_credentials, :build_timeout, 1}, 1_000
+      refute Process.alive?(build)
+
+      assert_receive {:tls_handshake, result}, 5_000
+      assert result == {:ok, credentials.cert}
+    end
+
+    test "counts one that exits as an attempt that failed", %{credentials: credentials} do
+      port = tls_listener(credentials.server)
+      report_unusable_credentials()
+      test_pid = self()
+
+      hung = fn _config ->
+        send(test_pid, {:building, self()})
+        Process.sleep(:infinity)
+      end
+
+      start_supervised!(
+        {ScriptedConfigurator,
+         [{:config, hung}, {:ssl, cert: credentials.cert, key: credentials.key}]}
+      )
+
+      start_socket(port, cert: "", key: credentials.key)
+
+      assert_receive {:building, build}
+      Process.exit(build, :kill)
+
+      assert_receive {:unusable_credentials, :build_crashed, 1}, 1_000
+      assert_receive {:tls_handshake, result}, 5_000
+      assert result == {:ok, credentials.cert}
+    end
+  end
+
   defp config(ssl, url, overrides \\ []) do
+    {socket_opts, overrides} = Keyword.pop(overrides, :socket, [])
+
     %Config{
       build: %{configurator: ScriptedConfigurator, base_ssl: @base_ssl, failed: false},
       connect_wait_for_network: false,
@@ -416,7 +530,7 @@ defmodule NervesHubLink.SocketCredentialsTest do
       params: %{},
       rejoin_after: [1_000],
       remote_iex: false,
-      socket: [url: url, reconnect_after_msec: [10]],
+      socket: [url: url, reconnect_after_msec: [10]] ++ socket_opts,
       ssl: Keyword.merge(@base_ssl, ssl)
     }
     |> struct!(overrides)
@@ -442,8 +556,24 @@ defmodule NervesHubLink.SocketCredentialsTest do
         headers: [],
         mint_opts: Socket.mint_opts(config)
       },
-      assigns: %{config: config, asleep: false, credential_failures: 0, credentials_timer: nil}
+      assigns: %{
+        config: config,
+        asleep: false,
+        credential_failures: 0,
+        credentials_timer: nil,
+        credentials_build: nil,
+        credentials_report: nil
+      }
     }
+  end
+
+  # Hands the socket what the task building its credentials sent back. The test
+  # process stands in for the socket, so the reply comes here.
+  defp finish_build(socket) do
+    %{task: %Task{ref: ref}} = socket.assigns.credentials_build
+    assert_receive {^ref, _built} = message, 1_000
+    {:noreply, socket} = Socket.handle_info(message, socket)
+    socket
   end
 
   defp start_socket(port, ssl, overrides \\ []) do

@@ -169,6 +169,9 @@ defmodule NervesHubLink.Client do
       so anything on the network path, such as a captive portal or a proxy, can send one
       worded as the server's. The device refusing the server's certificate, such as before
       its clock is set, isn't counted.
+    * `:build_timeout`, when building them again, with this callback before it, took more
+      than 30 seconds and was stopped, or `:build_crashed`, when it exited. Either is
+      reported as the next build starts.
 
   `attempts` counts these in a row, starting at 1, and starts again once the device connects.
 
@@ -179,7 +182,10 @@ defmodule NervesHubLink.Client do
   cause `{:handshake_failed, reason}`, don't do anything here that can't be undone, and choose
   a limit that a bad network can't turn into a reboot loop.
 
-  It runs in the socket's process, so return quickly.
+  It runs in a task of its own, not the socket's process, so it may call NervesHubLink, such as
+  `NervesHubLink.connected?/0`, and the socket goes on answering while it runs. It shares 30
+  seconds with the build after it: a recovery that takes longer is stopped, and counts as an
+  attempt that failed.
   """
   @callback handle_unusable_credentials(reason :: term(), attempts :: pos_integer()) :: any()
 
