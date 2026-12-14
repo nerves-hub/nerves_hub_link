@@ -184,8 +184,8 @@ defmodule NervesHubLink.Client do
 
   It runs in a task of its own, not the socket's process, so it may call NervesHubLink, such as
   `NervesHubLink.connected?/0`, and the socket goes on answering while it runs. It shares 30
-  seconds with the build after it: a recovery that takes longer is stopped, and counts as an
-  attempt that failed.
+  seconds with the build in the same task: a recovery that takes longer is stopped, and counts
+  as an attempt that failed.
   """
   @callback handle_unusable_credentials(reason :: term(), attempts :: pos_integer()) :: any()
 

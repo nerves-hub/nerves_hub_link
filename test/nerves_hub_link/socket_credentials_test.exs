@@ -12,6 +12,7 @@ defmodule NervesHubLink.SocketCredentialsTest do
   # global for the socket process, and the alarms are the node's.
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog, only: [capture_log: 1]
   import Mox
 
   alias NervesHubLink.Alarms
@@ -217,6 +218,50 @@ defmodule NervesHubLink.SocketCredentialsTest do
       {:noreply, socket} = Socket.handle_info(:retry_credentials, socket)
       _socket = finish_build(socket)
       assert_received {:unusable_credentials, {:cert, :empty}, 2}
+    end
+
+    test "leaves a build that's running to say when to dial", %{credentials: credentials} do
+      test_pid = self()
+
+      slow = fn config ->
+        send(test_pid, {:building, self()})
+
+        receive do
+          :answer -> config
+        end
+      end
+
+      start_supervised!({ScriptedConfigurator, [{:config, slow}]})
+
+      {:ok, socket} =
+        Socket.handle_disconnect(
+          {:error, :closed},
+          disconnected_socket(cert: "", key: credentials.key)
+        )
+
+      assert_receive {:building, _build}
+      %{task: task} = socket.assigns.credentials_build
+
+      # The close a device asked for before it slept, ending as it wakes.
+      {:ok, socket} = Socket.handle_disconnect(@unknown_ca, socket)
+
+      assert socket.assigns.credentials_build.task == task
+      assert socket.assigns.credential_failures == 0
+      refute_receive {:building, _build}, 100
+    end
+
+    test "drops the reply of a build that isn't running without logging it", %{
+      credentials: credentials
+    } do
+      socket = disconnected_socket(cert: credentials.cert, key: credentials.key)
+      stale = {make_ref(), %{config: socket.assigns.config, check: :ok, counted?: false}}
+
+      log =
+        capture_log(fn ->
+          assert {:noreply, ^socket} = Socket.handle_info(stale, socket)
+        end)
+
+      refute log =~ "Unhandled"
     end
 
     test "reconnects with its own credentials for a config build/0 didn't build", %{

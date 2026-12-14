@@ -21,8 +21,9 @@ defmodule NervesHubLink.Socket.Credentials do
   # takes longer than @build_timeout is stopped, and counts as an attempt that
   # failed.
   #
-  # Each function takes the socket, and returns `{:ok, socket}` when it may dial
-  # now, or `{:wait, socket}` when a build or the retry timer will say when.
+  # The functions called around a connection attempt return `{:ok, socket}`
+  # when it may dial now, or `{:wait, socket}` when a build or the retry timer
+  # will say when.
 
   import Slipstream.Socket, only: [assign: 2]
 
@@ -80,7 +81,12 @@ defmodule NervesHubLink.Socket.Credentials do
   # before they're built again, so a recovery it makes, such as resetting the
   # chip, is what they're built from, and what's built after it isn't counted
   # again if the check refuses it.
+  #
+  # A build that's running says when to dial, so another isn't started.
   @spec after_failed_attempt(Slipstream.Socket.t(), term()) :: result()
+  def after_failed_attempt(%{assigns: %{credentials_build: %{}}} = socket, _reason),
+    do: {:wait, socket}
+
   def after_failed_attempt(socket, {:error, %Mint.TransportError{reason: reason}}) do
     if refused?(reason) do
       attempts = socket.assigns.credential_failures + 1
@@ -131,8 +137,12 @@ defmodule NervesHubLink.Socket.Credentials do
     end
   end
 
-  # From a build that has already finished.
+  # From a build that has already finished, or was stopped. Its reply holds
+  # the config, key included, so it's dropped rather than logged.
   def handle_info({:credentials_build_timeout, _ref}, socket), do: {:wait, socket}
+
+  def handle_info({ref, %{config: _, check: _, counted?: _}}, socket) when is_reference(ref),
+    do: {:wait, socket}
 
   def handle_info(_message, _socket), do: :ignore
 
