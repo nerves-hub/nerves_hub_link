@@ -1,13 +1,18 @@
 # Changelog
 
-## [Unreleased]
+## [2.15.0] - 2026-12-15
 
 * Added
-  * Reports now name the update they are about. NervesHub sends an `update_id` with each update, which `NervesHubLink.Message.UpdateInfo` now carries, and the device sends it back with every progress and status report about that update, so NervesHub never applies a report about one update to another. While the device is working on an update, from taking it until it reboots, it also joins the device channel with `current_update_id`, alongside `currently_downloading_uuid`. `NervesHubLink.UpdateManager.current_update_id/1` returns it. Against a NervesHub that doesn't send an `update_id`, the device leaves it out and nothing changes. (#532)
+  * `NervesHubLink.going_to_sleep/2` tells NervesHub the device is about to sleep, so it shows as asleep rather than offline. See [Devices That Sleep](guides/device_sleep.md). (#518)
+  * When NervesHub asks, the device reports progress while saving a file sent over the console. (#521)
+  * Progress and status reports now carry the update's `update_id`, so NervesHub never applies a report to the wrong update. `NervesHubLink.UpdateManager.current_update_id/1` returns it. Nothing changes with a NervesHub that doesn't send update IDs. (#532)
 
 * Fixed
-  * A device that reconnected after installing an update, but before its reboot, had NervesHub abandon the update and count it as a failure. With a NervesHub that sends update IDs, the update is now kept until the device joins on the new firmware. (#532)
-  * Rejoining the device channel after NervesHub closed it reused the join params from when the socket connected, so the rejoin could name an update that had since ended, or miss one that had started. It now says what is true at the rejoin. (#532)
+  * Archive downloads no longer report a firmware update to NervesHub, and `NervesHubLink.Extensions.list/0` returns the extensions' current state. (#523)
+  * Extensions that a reconnect replaces or drops are stopped, instead of running alongside the new version. (#524)
+  * Repeated archive offers no longer corrupt a download, and a failed archive download no longer crashes the archive manager. (#527)
+  * Archive URLs that don't name a file are rejected. (#528)
+  * An update that a device installs and then reconnects before rebooting is no longer counted as failed when NervesHub sends update IDs, and rejoining the device channel sends up-to-date join params. (#532)
 
 ## [2.14.0] - 2026-11-18
 
