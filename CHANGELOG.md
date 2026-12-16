@@ -5,14 +5,14 @@
 * Added
   * `NervesHubLink.going_to_sleep/2` tells NervesHub the device is about to sleep, so it shows as asleep rather than offline. See [Devices That Sleep](guides/device_sleep.md). (#518)
   * When NervesHub asks, the device reports progress while saving a file sent over the console. (#521)
-  * Progress and status reports now carry the update's `update_id`, so NervesHub never applies a report to the wrong update. `NervesHubLink.UpdateManager.current_update_id/1` returns it. Nothing changes with a NervesHub that doesn't send update IDs. (#532)
+  * Progress and status reports now carry the update's `update_id`, so NervesHub never applies a report to the wrong update. `NervesHubLink.Message.UpdateInfo` has a new `update_id` field, the device joins with `current_update_id` while it works on an update, and `NervesHubLink.UpdateManager.current_update_id/1` returns it. Nothing changes with a NervesHub that doesn't send update IDs. (#532)
 
 * Fixed
   * Archive downloads no longer report a firmware update to NervesHub, and `NervesHubLink.Extensions.list/0` returns the extensions' current state. (#523)
   * Extensions that a reconnect replaces or drops are stopped, instead of running alongside the new version. (#524)
   * Repeated archive offers no longer corrupt a download, and a failed archive download no longer crashes the archive manager. (#527)
   * Archive URLs that don't name a file are rejected. (#528)
-  * An update that a device installs and then reconnects before rebooting is no longer counted as failed when NervesHub sends update IDs, and rejoining the device channel sends up-to-date join params. (#532)
+  * A device that reconnects after installing an update but before rebooting no longer has the update counted as failed when NervesHub sends update IDs, and rejoining the device channel sends up-to-date join params. (#532)
 
 ## [2.14.0] - 2026-11-18
 
