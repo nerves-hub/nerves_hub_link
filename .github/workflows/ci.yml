@@ -17,13 +17,15 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: REUSE Compliance Check
-        uses: fsfe/reuse-action@v6
+        uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
 
       - name: CSpell
-        uses: streetsidesoftware/cspell-action@v7
+        uses: streetsidesoftware/cspell-action@76c6f6d52abd57f4bcab5f3fde1bbd4f19a99eb0 # v7.2.1
 
   compile-and-test:
     runs-on: ubuntu-latest
@@ -65,18 +67,20 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libmnl-dev cmake
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Elixir
         id: beam
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           otp-version: ${{matrix.otp}}
           elixir-version: ${{matrix.elixir}}
 
       - name: Cache deps
         id: cache-deps
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         env:
           cache-name: cache-elixir-deps
         with:
@@ -87,7 +91,7 @@ jobs:
 
       - name: Cache compiled build
         id: cache-build
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         env:
           cache-name: cache-compiled-build
         with:
@@ -130,18 +134,20 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libmnl-dev cmake
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Elixir
         id: beam
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           version-file: .tool-versions
           version-type: strict
 
       - name: Cache deps
         id: cache-deps
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         env:
           cache-name: cache-elixir-deps
         with:
@@ -152,7 +158,7 @@ jobs:
 
       - name: Cache compiled build
         id: cache-build
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         env:
           cache-name: cache-compiled-build
         with:
@@ -185,7 +191,7 @@ jobs:
         run: mix credo
 
       - name: Restore PLT cache
-        uses: actions/cache/restore@v3
+        uses: actions/cache/restore@6f8efc29b200d32929f49075959781ed54ec270c # v3.5.0
         id: plt_cache
         with:
           key: |
@@ -200,7 +206,7 @@ jobs:
         run: mix dialyzer --plt
 
       - name: Save PLT cache
-        uses: actions/cache/save@v3
+        uses: actions/cache/save@6f8efc29b200d32929f49075959781ed54ec270c # v3.5.0
         if: steps.plt_cache.outputs.cache-hit != 'true'
         id: plt_cache_save
         with:
@@ -211,3 +217,32 @@ jobs:
 
       - name: Run dialyzer
         run: mix dialyzer --format github --format dialyxir
+
+  # Merge Dependabot PRs that only change mix.lock once the other jobs pass,
+  # so changes to mix.exs still get a review. The step checks the PR author
+  # through the API, since github.actor can be spoofed.
+  automerge:
+    needs: [license-and-spell-checks, compile-and-test, dialyzer-credo-and-more]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Merge lockfile-only Dependabot PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          prs=$(gh api "repos/$GH_REPO/commits/$SHA/pulls" --jq '.[] |
+            select(.state == "open" and .head.sha == env.SHA and .user.login == "dependabot[bot]") |
+            .number')
+
+          for pr in $prs; do
+            files=$(gh api "repos/$GH_REPO/pulls/$pr/files" --jq '[.[].filename] | join(" ")')
+            if [ "$files" = "mix.lock" ]; then
+              gh pr merge "$pr" --rebase --match-head-commit "$SHA"
+            else
+              echo "PR #$pr changes $files, so it needs a review"
+            fi
+          done
