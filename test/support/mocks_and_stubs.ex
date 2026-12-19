@@ -19,6 +19,9 @@ defmodule NervesHubLink.ClientStub do
   def handle_fwup_message(_), do: :ok
 
   @impl NervesHubLink.Client
+  def handle_unusable_credentials(_reason, _attempts), do: :ok
+
+  @impl NervesHubLink.Client
   def identify(), do: :ok
 
   @impl NervesHubLink.Client

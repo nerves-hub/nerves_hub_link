@@ -29,6 +29,7 @@ defmodule NervesHubLink.SupervisorTest do
              NervesHubLink.Extensions,
              NervesHubLink.UpdateManager,
              NervesHubLink.ArchiveManager,
+             Task.Supervisor,
              NervesHubLink.Socket,
              Task.Supervisor,
              NervesHubLink.SupportScriptsManager
@@ -62,7 +63,7 @@ defmodule NervesHubLink.SupervisorTest do
   test "init/1 falls back to Configurator.build/0 when no config is given" do
     # No :config option means the old application-environment path is used.
     assert {:ok, {%{strategy: :one_for_one}, specs}} = NervesHubLink.Supervisor.init([])
-    assert length(specs) == 7
+    assert length(specs) == 8
   end
 
   test "the application does not auto-start children when connect: false" do
