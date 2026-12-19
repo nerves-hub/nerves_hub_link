@@ -430,7 +430,7 @@ defmodule NervesHubLink.Extensions do
               rescue
                 error ->
                   Logger.error(
-                    "[NervesHubLink.Extensions] Error handling event `#{inspect(event)}` with payload `#{inspect(payload)}`: #{inspect(error)}"
+                    "[NervesHubLink.Extensions] Error handling event `#{inspect(event)}`: #{inspect(error)}"
                   )
 
                   false
@@ -445,10 +445,9 @@ defmodule NervesHubLink.Extensions do
       end
 
     if not delivered? do
-      # Event was unhandled. Maybe report it to NH?
-      Logger.warning(
-        "[NervesHubLink.Extensions] Unhandled event: #{inspect(event)} - #{inspect(payload)}"
-      )
+      # Event was unhandled. Maybe report it to NH? The payload is left out of
+      # the log, as it can carry credentials such as a signed download URL.
+      Logger.warning("[NervesHubLink.Extensions] Unhandled event: #{inspect(event)}")
     end
 
     {:noreply, state}

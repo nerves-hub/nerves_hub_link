@@ -104,7 +104,7 @@ defmodule NervesHubLink.Supervisor do
 
   defp components_store() do
     if Components in Extensions.configured_modules() do
-      [{Components.Store, max_readings: Components.Config.max_readings()}]
+      [{Components.Store, max_readings: Components.Config.max_readings()}, Components.Updates]
     else
       []
     end

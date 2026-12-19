@@ -26,6 +26,7 @@
     "backoffs",
     "bingenerate",
     "configurator",
+    "containerd",
     "defmock",
     "badarg",
     "disksup",
