@@ -38,10 +38,6 @@ defmodule NervesHubLink.Extensions.Components.Updates do
   # How soon to try again when progress is waiting for the bucket.
   @flush_retry_ms 200
 
-  # The statuses a component can still be stopped from: it hasn't started
-  # writing anything. `nil` is a component nothing has been reported for.
-  @cancellable [nil, "queued", "waiting", "downloading", "retrying"]
-
   @doc false
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -117,7 +113,8 @@ defmodule NervesHubLink.Extensions.Components.Updates do
        updates: %{},
        order: [],
        # `{update_id, serial}` => the latest status (`nil` before one is
-       # reported), whether it has been sent, and when.
+       # reported), whether it has been sent, and when, and whether the
+       # component has ever started installing.
        entries: %{},
        tokens: @progress_burst,
        refilled_at: now,
@@ -198,13 +195,21 @@ defmodule NervesHubLink.Extensions.Components.Updates do
       {:ok, entry} ->
         # Starting to install once the device has started a firmware update
         # is refused, as the cancelling would have refused it had it got here
-        # first. A component already installing carries on.
-        if payload["status"] == "installing" and status(entry) in @cancellable and
-             state.firmware_updating?.() do
+        # first. A component that has started installing carries on.
+        installing? = payload["status"] == "installing"
+
+        if installing? and cancellable?(entry) and state.firmware_updating?.() do
           state = cancel(state, "the device is updating its firmware", &(&1 == key))
           {:reply, {:error, :cancelled}, flush(state)}
         else
-          entries = Map.put(state.entries, key, %{entry | payload: payload, sent?: false})
+          entry = %{
+            entry
+            | payload: payload,
+              sent?: false,
+              started?: entry.started? or installing?
+          }
+
+          entries = Map.put(state.entries, key, entry)
           {:reply, :ok, flush(%{state | entries: entries})}
         end
     end
@@ -305,7 +310,8 @@ defmodule NervesHubLink.Extensions.Components.Updates do
         Map.put_new(entries, {update.update_id, serial}, %{
           payload: nil,
           sent?: true,
-          sent_at: nil
+          sent_at: nil,
+          started?: false
         })
       end)
 
@@ -327,11 +333,11 @@ defmodule NervesHubLink.Extensions.Components.Updates do
   end
 
   # Every matching component that hasn't started installing is reported
-  # `failed` with `cancelled`. One already installing finishes.
+  # `failed` with `cancelled`. One that has finishes.
   defp cancel(state, detail, cancel?) do
     entries =
       Map.new(state.entries, fn {{update_id, serial} = key, entry} ->
-        if cancel?.(key) and status(entry) in @cancellable do
+        if cancel?.(key) and cancellable?(entry) do
           payload = %{
             "update_id" => update_id,
             "serial" => serial,
@@ -351,6 +357,10 @@ defmodule NervesHubLink.Extensions.Components.Updates do
 
   defp cancel_all_if(state, true, detail), do: cancel(state, detail, fn _key -> true end)
   defp cancel_all_if(state, false, _detail), do: state
+
+  # Once a component has started installing it may be half written, so it is
+  # never cancelled, not even between the tries of an install that failed.
+  defp cancellable?(entry), do: not entry.started? and not UpdateStatus.final?(status(entry))
 
   defp status(%{payload: nil}), do: nil
   defp status(%{payload: payload}), do: payload["status"]

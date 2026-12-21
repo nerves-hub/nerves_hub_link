@@ -262,8 +262,8 @@ defmodule NervesHubLink.Client do
 
   Called with the whole list every time NervesHub sends it, again when the
   device's components change which of them need an update, and with `[]`
-  when the device starts updating its own firmware. Anything the installer was
-  doing that isn't in the list any more is no longer wanted.
+  when the device starts updating its own firmware. Stop anything that
+  isn't in the list any more, unless it has started installing.
 
   Return `:ok`, or `:unsupported` if the device can't install anything, and
   every component named is reported to NervesHub as `not_applicable`. The

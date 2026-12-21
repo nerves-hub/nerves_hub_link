@@ -709,6 +709,29 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest do
       assert report(@probe_b, :installing, progress: 80) == :ok
     end
 
+    test "doesn't cancel a retry of an install that failed half way" do
+      assert report(@probe_a, :installing) == :ok
+      assert report(@probe_a, :retrying, reason: :install_failed, attempt: 1) == :ok
+      assert report(@probe_b, :retrying, reason: :download_failed, attempt: 1) == :ok
+
+      target_versions([@web_image])
+      assert_receive {:installer_called, {:installer, [%Update{update_id: @web_id}]}}
+      Application.put_env(:nerves_hub_link, :test_firmware_updating, true)
+      Updates.firmware_update_started()
+      assert_receive {:installer_called, {:installer, []}}
+
+      # The one that only failed to download has nothing half written.
+      assert report(@probe_b, :installing) == {:error, :cancelled}
+
+      assert report(@probe_a, :downloading) == :ok
+      assert report(@probe_a, :installing) == :ok
+      assert report(@probe_a, :installed) == :ok
+      serial = @probe_a.serial
+
+      assert_receive {:pushed, _, "components:update_status",
+                      %{"serial" => ^serial, "status" => "installed"}}
+    end
+
     test "cancels a list that arrives while the firmware is updating" do
       Application.put_env(:nerves_hub_link, :test_firmware_updating, true)
 

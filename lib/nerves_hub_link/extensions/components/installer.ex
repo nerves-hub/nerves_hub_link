@@ -54,11 +54,15 @@ defmodule NervesHubLink.Extensions.Components.Installer do
 
     * An `update_id` it is already working on is the same update, sent again.
       Carry on, and use the new `url` if the old one has expired.
-    * Work for an `update_id` that is no longer in the list is no longer
-      wanted. Stop any component that hasn't started installing.
-      NervesHubLink has already reported it `failed` with `cancelled`. A
-      component already installing finishes and reports as usual: stopping
-      a flash half way is worse than finishing it.
+    * An `update_id` that is no longer in the list has nothing left to start.
+      Stop any component that hasn't started installing. If the artifact left
+      the release, or the device is updating its firmware, NervesHubLink has
+      already reported it `failed` with `cancelled`. If its components have
+      only left the device, nothing is reported, and the update is in the list
+      again when one comes back.
+    * A component that has started installing finishes and reports as usual,
+      whatever the list says, and so do its retries if the install fails:
+      leaving one half flashed is worse than finishing it.
     * A serial no longer in its update's `serials` has left the device, or
       already reports the version. Leave it be while it's gone. Nothing is
       reported for it, and if it comes back it is in `serials` again: carry
