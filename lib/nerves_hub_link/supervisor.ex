@@ -80,7 +80,7 @@ defmodule NervesHubLink.Supervisor do
         error_report_collector(),
         # And again: an application describes its components when it finds
         # them, usually at boot, and NervesHub asks for them later.
-        components_store(),
+        components_children(),
         {UpdateManager, {fwup_config, config.updater}},
         {ArchiveManager, config},
         {Socket, config},
@@ -102,7 +102,7 @@ defmodule NervesHubLink.Supervisor do
     end
   end
 
-  defp components_store() do
+  defp components_children() do
     if Components in Extensions.configured_modules() do
       [{Components.Store, max_readings: Components.Config.max_readings()}, Components.Updates]
     else

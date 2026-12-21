@@ -445,8 +445,8 @@ defmodule NervesHubLink.Extensions do
       end
 
     if not delivered? do
-      # Event was unhandled. Maybe report it to NH? The payload is left out of
-      # the log, as it can carry credentials such as a signed download URL.
+      # The payload is left out of the log, as it can carry credentials such as
+      # a signed download URL.
       Logger.warning("[NervesHubLink.Extensions] Unhandled event: #{inspect(event)}")
     end
 

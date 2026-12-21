@@ -65,9 +65,11 @@ defmodule NervesHubLink.Extensions.Components.Installer do
       on where it was, as a Zigbee node that rejoins or a USB device that
       re-enumerates should.
 
-  It is called from a process of its own, one call at a time, so start the
-  work and return: a slow installer only holds up the next list. A list that
-  arrives while it is still running replaces any that were waiting.
+  Calls come one at a time, so start the work and return: a slow installer
+  only holds up the next list. A list that arrives while it is still running
+  replaces any that were waiting. Each call is made from a new
+  process that ends when it returns, so hand the work to a process your
+  application supervises, rather than have it answer the caller.
 
   ## Reporting
 

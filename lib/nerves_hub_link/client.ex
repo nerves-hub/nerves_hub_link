@@ -345,14 +345,17 @@ defmodule NervesHubLink.Client do
   @doc """
   Calls `c:components_updates_available/1` on the configured client, or returns
   `:unsupported` for a client that doesn't implement it.
+
+  A raise or exit in the client is left to the caller, which logs it with its
+  stacktrace.
   """
   @spec components_updates_available([NervesHubLink.Extensions.Components.Update.t()]) ::
-          components_updates_available_response() | {:error, term()} | {:exit, term()}
+          components_updates_available_response()
   def components_updates_available(updates) do
     # Loaded first: a client not yet loaded would otherwise have every
     # component reported not_applicable, which is for good.
     if Code.ensure_loaded?(mod()) and function_exported?(mod(), :components_updates_available, 1) do
-      apply_wrap(mod(), :components_updates_available, [updates])
+      mod().components_updates_available(updates)
     else
       :unsupported
     end

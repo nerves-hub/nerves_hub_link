@@ -7,7 +7,8 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest.Installer do
   @behaviour NervesHubLink.Extensions.Components.Installer
 
   # Tells the test what it was given, then answers whatever the test set in
-  # `:test_installer_result`, `:ok` unless told otherwise.
+  # `:test_installer_result`, `:ok` unless told otherwise. A function is
+  # called, from the installer's process, for its answer.
   @impl NervesHubLink.Extensions.Components.Installer
   def updates_available(updates), do: answer({:installer, updates})
 
@@ -22,7 +23,10 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest.Installer do
       {:installer_called, call}
     )
 
-    Application.get_env(:nerves_hub_link, :test_installer_result, :ok)
+    case Application.get_env(:nerves_hub_link, :test_installer_result, :ok) do
+      fun when is_function(fun, 0) -> fun.()
+      result -> result
+    end
   end
 end
 
@@ -345,13 +349,100 @@ defmodule NervesHubLink.Extensions.ComponentsUpdatesTest do
         with_log(fn ->
           target_versions([@probe_firmware])
           assert_receive {:installer_called, {:installer, [_probe]}}
-          # The runner takes one plan at a time, so the first warning is
-          # logged before the installer is called again.
+          # The installer is called with one list at a time, so the first
+          # warning is logged before it is called again.
           target_versions([@probe_firmware])
           assert_receive {:installer_called, {:installer, [_probe]}}
         end)
 
       assert log =~ "returned {:ok, #PID<"
+    end
+
+    test "survives a crash in work the installer linked to its process" do
+      connected([@probe_a])
+      updates = Process.whereis(Updates)
+
+      Application.put_env(:nerves_hub_link, :test_installer_result, fn ->
+        _ = spawn_link(fn -> exit(:flashing_failed) end)
+        Process.sleep(:infinity)
+      end)
+
+      {_, log} =
+        with_log(fn ->
+          target_versions([@probe_firmware])
+          assert_receive {:installer_called, {:installer, [_probe]}}
+
+          # Called again once the first call is over.
+          target_versions([@probe_firmware])
+          assert_receive {:installer_called, {:installer, [_probe]}}
+        end)
+
+      assert log =~ "failed: :flashing_failed"
+      assert Process.whereis(Updates) == updates
+      assert report(@probe_a, :queued) == :ok
+    end
+
+    test "waits for the installer to return, then hands it only the newest list" do
+      connected([@probe_a, @web])
+      test_pid = self()
+
+      Application.put_env(:nerves_hub_link, :test_installer_result, fn ->
+        send(test_pid, {:installing, self()})
+        receive do: (:return -> :ok)
+      end)
+
+      target_versions([@probe_firmware])
+      assert_receive {:installer_called, {:installer, [%Update{update_id: @probe_id}]}}
+      assert_receive {:installing, first}
+
+      target_versions([@probe_firmware, @web_image])
+      target_versions([@web_image])
+      refute_receive {:installer_called, _call}
+
+      send(first, :return)
+      assert_receive {:installer_called, {:installer, [%Update{update_id: @web_id}]}}
+      assert_receive {:installing, second}
+      send(second, :return)
+      refute_receive {:installer_called, _call}
+    end
+
+    test "stops a call to the installer when its updates are stopped" do
+      connected([@probe_a])
+      test_pid = self()
+
+      Application.put_env(:nerves_hub_link, :test_installer_result, fn ->
+        send(test_pid, {:installing, self()})
+        Process.sleep(:infinity)
+      end)
+
+      target_versions([@probe_firmware])
+      assert_receive {:installing, pid}
+      monitor = Process.monitor(pid)
+
+      :ok = stop_supervised(Updates)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
+    end
+
+    for {name, components} <- [{"an installer", [installer: Installer]}, {"the client", []}] do
+      @tag components: components
+      test "logs where #{name} raised" do
+        Application.put_env(:nerves_hub_link, :test_installer_result, fn ->
+          raise "no bootloader"
+        end)
+
+        connected([@probe_a])
+
+        {_, log} =
+          with_log(fn ->
+            target_versions([@probe_firmware])
+            assert_receive {:installer_called, _call}
+            target_versions([@probe_firmware])
+            assert_receive {:installer_called, _call}
+          end)
+
+        assert log =~ "failed: ** (RuntimeError) no bootloader"
+        assert log =~ "components_updates_test.exs:"
+      end
     end
 
     test "goes to an installer configured as an MFA, with the updates appended" do

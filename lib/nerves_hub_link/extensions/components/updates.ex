@@ -14,7 +14,7 @@ defmodule NervesHubLink.Extensions.Components.Updates do
   # keeps the books: which components need each artifact, when to install, and
   # the retries are the installer's.
   #
-  # The installer is called from a process of its own (`runner`), one list at
+  # Each call to the installer is made from a process of its own, one list at
   # a time and in order, so it can report statuses back here while it runs
   # without waiting on itself.
 
@@ -104,6 +104,10 @@ defmodule NervesHubLink.Extensions.Components.Updates do
 
   @impl GenServer
   def init(opts) do
+    # So `terminate/2` runs on shutdown, and can stop an installer call that
+    # would otherwise outlive this process and overlap the next one's.
+    Process.flag(:trap_exit, true)
+
     now = System.monotonic_time(:millisecond)
 
     {:ok,
@@ -118,7 +122,10 @@ defmodule NervesHubLink.Extensions.Components.Updates do
        tokens: @progress_burst,
        refilled_at: now,
        flush_timer: nil,
-       runner: spawn_link(&run_installer/0),
+       # The installer call under way, as `{pid, monitor}`, and the newest
+       # list that arrived during it, for the call after.
+       installing: nil,
+       waiting: nil,
        firmware_updating?: Keyword.get(opts, :firmware_updating?, &firmware_updating?/0)
      }}
   end
@@ -142,9 +149,7 @@ defmodule NervesHubLink.Extensions.Components.Updates do
       |> resend(ids)
       |> flush()
 
-    plan(state, firmware_updating?)
-
-    {:noreply, state}
+    {:noreply, plan(state, firmware_updating?)}
   end
 
   def handle_cast(:components_changed, %{order: []} = state), do: {:noreply, state}
@@ -166,9 +171,7 @@ defmodule NervesHubLink.Extensions.Components.Updates do
         |> cancel_all_if(firmware_updating?, "the device is updating its firmware")
         |> flush()
 
-      plan(state, firmware_updating?)
-
-      {:noreply, state}
+      {:noreply, plan(state, firmware_updating?)}
     end
   end
 
@@ -178,9 +181,7 @@ defmodule NervesHubLink.Extensions.Components.Updates do
       |> cancel("the device started a firmware update", fn _key -> true end)
       |> flush()
 
-    plan(state, true)
-
-    {:noreply, state}
+    {:noreply, plan(state, true)}
   end
 
   @impl GenServer
@@ -220,8 +221,28 @@ defmodule NervesHubLink.Extensions.Components.Updates do
   def handle_info({:flush, timer}, %{flush_timer: timer} = state),
     do: {:noreply, flush(%{state | flush_timer: nil})}
 
-  # A timer replaced by a later one.
+  # The installer has answered, or its process was taken down by something it
+  # was linked to. A raise or exit in the call itself is already logged.
+  def handle_info(
+        {:DOWN, monitor, :process, _pid, reason},
+        %{installing: {_installer, monitor}} = state
+      ) do
+    if reason != :normal,
+      do: warn_installer(Config.installer(), "failed: #{Exception.format_exit(reason)}")
+
+    {:noreply, next_install(%{state | installing: nil})}
+  end
+
+  # A timer replaced by a later one, or the exit of a linked process.
   def handle_info(_message, state), do: {:noreply, state}
+
+  @impl GenServer
+  def terminate(_reason, %{installing: {pid, _monitor}}) do
+    Process.exit(pid, :kill)
+    :ok
+  end
+
+  def terminate(_reason, _state), do: :ok
 
   # Repeating what ended it is fine, as a device does after a restart. Anything
   # else is too late: `failed` is for good, and `installed` is settled by the
@@ -432,7 +453,7 @@ defmodule NervesHubLink.Extensions.Components.Updates do
   # What the installer has left to do: each update in the list's order, with
   # the components that haven't finished it. Nothing while the device is
   # updating its firmware.
-  defp plan(state, true = _firmware_updating?), do: send(state.runner, {:plan, []})
+  defp plan(state, true = _firmware_updating?), do: next_install(%{state | waiting: []})
 
   defp plan(state, false) do
     updates =
@@ -443,26 +464,18 @@ defmodule NervesHubLink.Extensions.Components.Updates do
       end)
       |> Enum.reject(&(&1.serials == []))
 
-    send(state.runner, {:plan, updates})
+    next_install(%{state | waiting: updates})
   end
 
-  # The runner: calls the installer with each plan in turn. Plans that arrive
-  # while it is busy are skipped for the latest, which is the whole list.
-  defp run_installer() do
-    receive do
-      {:plan, updates} ->
-        updates |> latest_plan() |> install()
-        run_installer()
-    end
-  end
+  # Calls the installer with the waiting list, once it has finished with the
+  # last one: each list is the whole of it, so only the newest waits. The
+  # process is monitored rather than linked, so an installer that takes it
+  # down, such as with a crash in work it linked to it, costs that call and
+  # not the books kept here.
+  defp next_install(%{installing: nil, waiting: updates} = state) when is_list(updates),
+    do: %{state | installing: spawn_monitor(fn -> install(updates) end), waiting: nil}
 
-  defp latest_plan(updates) do
-    receive do
-      {:plan, newer} -> latest_plan(newer)
-    after
-      0 -> updates
-    end
-  end
+  defp next_install(state), do: state
 
   defp install(updates) do
     installer = Config.installer()
@@ -473,7 +486,9 @@ defmodule NervesHubLink.Extensions.Components.Updates do
       other -> warn_installer(installer, "returned #{inspect(other)}")
     end
   catch
-    kind, reason -> warn_installer(Config.installer(), "#{kind}: #{inspect(reason)}")
+    kind, reason ->
+      message = Exception.format(kind, reason, __STACKTRACE__)
+      warn_installer(Config.installer(), "failed: #{message}")
   end
 
   defp call_installer(:client, updates), do: Client.components_updates_available(updates)
