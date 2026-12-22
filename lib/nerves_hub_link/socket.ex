@@ -23,6 +23,7 @@ defmodule NervesHubLink.Socket do
   alias NervesHubLink.Message.ArchiveInfo
   alias NervesHubLink.Message.UpdateInfo
   alias NervesHubLink.NetworkInterface
+  alias NervesHubLink.Socket.Credentials
   alias NervesHubLink.SupportScriptsManager
   alias NervesHubLink.UpdateManager
   alias NervesHubLink.UploadFile
@@ -222,6 +223,7 @@ defmodule NervesHubLink.Socket do
       |> assign(pending_update_requests: %{})
       |> assign(asleep: false)
       |> assign(wake_timer: nil)
+      |> Credentials.init()
 
     if config.connect_wait_for_network do
       schedule_network_availability_check()
@@ -232,7 +234,11 @@ defmodule NervesHubLink.Socket do
   end
 
   @impl Slipstream
-  def handle_continue(:connect, %{assigns: %{config: config}} = socket) do
+  def handle_continue(:connect, socket) do
+    {:noreply, socket |> Credentials.check() |> after_credentials()}
+  end
+
+  defp open_connection(%{assigns: %{config: config}} = socket) do
     Logger.info("[NervesHubLink] connecting to #{config.socket[:url].host}")
 
     {uri, serializer} = serializer_for(config)
@@ -255,7 +261,7 @@ defmodule NervesHubLink.Socket do
 
     Process.flag(:trap_exit, true)
 
-    {:noreply, socket}
+    socket
   end
 
   @impl Slipstream
@@ -271,6 +277,7 @@ defmodule NervesHubLink.Socket do
       |> maybe_join_console()
       |> assign(connected_at: System.monotonic_time(:millisecond))
       |> assign(redirect_count: 0)
+      |> Credentials.connected()
 
     Alarms.clear_alarm(NervesHubLink.Disconnected)
 
@@ -833,10 +840,50 @@ defmodule NervesHubLink.Socket do
     end
   end
 
+  # Sent while the credentials are unusable, to build them again. A device that
+  # went to sleep meanwhile reconnects when it wakes, and they're checked then.
+  def handle_info(:retry_credentials, %{assigns: %{asleep: true}} = socket) do
+    {:noreply, assign(socket, credentials_timer: nil)}
+  end
+
+  def handle_info(:retry_credentials, socket) do
+    {:noreply, socket |> Credentials.retry() |> after_credentials()}
+  end
+
+  # From the task building the credentials: what it built, its exit, or that it
+  # ran out of time.
+  def handle_info({ref, _built} = message, socket) when is_reference(ref),
+    do: credentials_message(message, socket)
+
+  def handle_info({:DOWN, _ref, :process, _pid, _reason} = message, socket),
+    do: credentials_message(message, socket)
+
+  def handle_info({:credentials_build_timeout, _ref} = message, socket),
+    do: credentials_message(message, socket)
+
   def handle_info(msg, socket) do
     Logger.warning("[#{inspect(__MODULE__)}] Unhandled handle_info: #{inspect(msg)}")
     {:noreply, socket}
   end
+
+  defp credentials_message(message, socket) do
+    case Credentials.handle_info(message, socket) do
+      :ignore ->
+        Logger.warning("[#{inspect(__MODULE__)}] Unhandled handle_info: #{inspect(message)}")
+        {:noreply, socket}
+
+      result ->
+        {:noreply, after_credentials(result)}
+    end
+  end
+
+  # Dials once the credentials are usable. A device that went to sleep while
+  # they were built dials when it wakes, and they're checked again then.
+  defp after_credentials({:ok, %{assigns: %{asleep: true}} = socket}), do: socket
+  # It has never connected, so there's nothing for Slipstream to reconnect.
+  defp after_credentials({:ok, %{channel_config: nil} = socket}), do: open_connection(socket)
+  defp after_credentials({:ok, socket}), do: resume_connecting(socket)
+  defp after_credentials({:wait, socket}), do: socket
 
   @impl Slipstream
   def handle_reply(ref, {:error, "detach"}, socket) do
@@ -873,9 +920,24 @@ defmodule NervesHubLink.Socket do
     _ = Client.handle_error(reason)
     :alarm_handler.set_alarm({NervesHubLink.Disconnected, [reason: reason]})
 
-    socket
-    |> prepare_reconnect(reason)
-    |> handle_redirect(reason)
+    socket = prepare_reconnect(socket, reason)
+
+    case Credentials.after_failed_attempt(socket, reason) do
+      {:ok, socket} -> handle_redirect(socket, reason)
+      {:wait, socket} -> {:ok, socket}
+    end
+  end
+
+  defp resume_connecting(socket) do
+    case reconnect(socket) do
+      {:ok, socket} ->
+        socket
+
+      # Still connected: the close the device asked for before sleeping hasn't
+      # come through yet, and handle_disconnect/2 reconnects when it does.
+      {:error, _reason} ->
+        socket
+    end
   end
 
   defp prepare_reconnect(socket, reason) do
@@ -917,15 +979,7 @@ defmodule NervesHubLink.Socket do
       |> assign(wake_timer: nil)
       |> prepare_reconnect(:awake)
 
-    case reconnect(socket) do
-      {:ok, socket} ->
-        socket
-
-      # The close the device asked for before sleeping hasn't come through yet.
-      # Now that it is awake, handle_disconnect/2 reconnects when it does.
-      {:error, _reason} ->
-        socket
-    end
+    socket |> Credentials.check() |> after_credentials()
   end
 
   defp schedule_wake(nil), do: nil
@@ -971,7 +1025,9 @@ defmodule NervesHubLink.Socket do
 
   @impl Slipstream
   def terminate(_reason, socket) do
-    disconnect(socket)
+    socket
+    |> Credentials.stop()
+    |> disconnect()
   end
 
   # The connection process is inspected with `:sys.get_state/2` rather than

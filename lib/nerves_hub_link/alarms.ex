@@ -34,12 +34,18 @@ defmodule NervesHubLink.Alarms do
       :ok
     end
 
+    # Alarmist updates the description of an alarm that's set again, while the
+    # default handler would keep both. So one set with another description is
+    # cleared first, and one set with the same description is left alone.
     @spec set_alarm({term(), term()}) :: :ok
     def set_alarm({mod, _} = alarm) do
-      if Enum.any?(:alarm_handler.get_alarms(), &(elem(&1, 0) == mod)) do
-        :ok
-      else
-        :alarm_handler.set_alarm(alarm)
+      case Enum.filter(:alarm_handler.get_alarms(), &(elem(&1, 0) == mod)) do
+        [^alarm] ->
+          :ok
+
+        _set ->
+          :ok = clear_alarm(mod)
+          :alarm_handler.set_alarm(alarm)
       end
     end
   end

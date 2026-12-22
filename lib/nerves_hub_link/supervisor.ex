@@ -29,7 +29,11 @@ defmodule NervesHubLink.Supervisor do
   ## Options
 
     * `:config` - a `NervesHubLink.Configurator.Config` struct to use directly.
-      Defaults to the result of `NervesHubLink.Configurator.build/0`.
+      Defaults to the result of `NervesHubLink.Configurator.build/0`. A config
+      from `build/0` keeps its `:build`, so its credentials are built again from
+      its configurator when they don't work, and changes made to it after
+      `build/0` don't last. Make them in a configurator, or set `:build` to
+      `nil` to have the config used as given.
     * `:name` - the name to register the supervisor under. Defaults to
       `NervesHubLink.Supervisor`.
   """
@@ -83,6 +87,8 @@ defmodule NervesHubLink.Supervisor do
         components_children(),
         {UpdateManager, {fwup_config, config.updater}},
         {ArchiveManager, config},
+        # Before the socket, which builds its credentials again in tasks under it.
+        {Task.Supervisor, name: NervesHubLink.CredentialsTaskSupervisor},
         {Socket, config},
         {Task.Supervisor, name: SupportScriptsTaskSupervisor},
         SupportScriptsManager

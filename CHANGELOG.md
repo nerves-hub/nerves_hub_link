@@ -5,6 +5,15 @@
 * Added
   * `NervesHubLink.Extensions.Components`, a new extension that tells NervesHub about the components connected to a device, such as microcontrollers, Zigbee and Z-Wave nodes, and USB peripherals, along with their versions, readings and state. Off by default: name it in `extension_modules` to turn it on. Requires a NervesHub that supports components. See the [extensions guide](guides/extensions.md#components). (#520)
   * A deployment release can update a device's components as well as its firmware. The Components extension passes the updates to the new `c:NervesHubLink.Client.components_updates_available/1` callback, and your application installs them and reports how each one goes. See [Updating components](guides/extensions.md#updating-components). (#536)
+  * `c:NervesHubLink.Client.handle_unusable_credentials/2`, an optional callback for when a device's certificate or key doesn't work: the server refuses them, the key can't sign, or they're still unusable after being built again. It gets the reason and how many times in a row it has happened, so your application can reset the chip that holds the key, or reboot. (#541)
+  * `c:NervesHubLink.Configurator.refresh/1`, an optional callback for a configurator that can rebuild its credentials more cheaply than by running `c:NervesHubLink.Configurator.build/1` again. (#541)
+
+* Changed
+  * A configurator that fails no longer stops NervesHubLink from starting. The device runs it again on the reconnect backoff, and connects once it succeeds. A configurator can now return `{:error, reason}` from `c:NervesHubLink.Configurator.build/1` as well as raise. (#541)
+  * `c:NervesHubLink.Configurator.build/1` can now run more than once, so a custom configurator has to be safe to run again. If your application changes the config from `NervesHubLink.Configurator.build/0` before passing it to `NervesHubLink.Supervisor`, those changes are lost when the credentials are built again. Make them in a configurator, or set the config's `:build` to `nil` to keep it as given. (#541)
+
+* Fixed
+  * A device whose crypto chip didn't answer at boot no longer fails every connection until it reboots. NervesHubLink now builds the credentials again when the server refuses them or the key can't sign, and doesn't connect with a certificate or key it can see is missing, empty or unreadable. While it waits, the `NervesHubLink.Disconnected` alarm's reason is `{:unusable_credentials, reason}`. (#541)
 
 ## [2.15.0] - 2026-12-15
 
