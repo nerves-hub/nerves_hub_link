@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+* Added
+  * `NervesHubLink.Extensions.Components`, a new extension that tells NervesHub about the components connected to a device, such as microcontrollers, Zigbee and Z-Wave nodes, and USB peripherals, along with their versions, readings and state. Off by default: name it in `extension_modules` to turn it on. Requires a NervesHub that supports components. See the [extensions guide](guides/extensions.md#components). (#520)
+  * A deployment release can update a device's components as well as its firmware. The Components extension passes the updates to the new `c:NervesHubLink.Client.components_updates_available/1` callback, and your application installs them and reports how each one goes. See [Updating components](guides/extensions.md#updating-components). (#536)
+
 ## [2.15.0] - 2026-12-15
 
 * Added
