@@ -9,6 +9,9 @@ on:
   workflow_dispatch:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   license-and-spell-checks:
     name: License and Spell Checks
@@ -17,13 +20,15 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: REUSE Compliance Check
-        uses: fsfe/reuse-action@v6
+        uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
 
       - name: CSpell
-        uses: streetsidesoftware/cspell-action@v7
+        uses: streetsidesoftware/cspell-action@8b9cb07fd664a567beafb195df6be8dd0e0aa510 # v10.0.0
 
   compile-and-test:
     runs-on: ubuntu-latest
@@ -34,17 +39,13 @@ jobs:
       matrix:
         include:
           - elixir: "1.20.5"
-            otp: "29.1"
+            otp: "29.2"
           - elixir: "1.19.7"
             otp: "28.5"
           - elixir: "1.18.6"
             otp: "27.3"
           - elixir: "1.17.3"
-            otp: "26.2"
-          - elixir: "1.16.3"
-            otp: "26.2"
-          - elixir: "1.15.8"
-            otp: "26.2"
+            otp: "27.3"
       fail-fast: false
 
     permissions:
@@ -65,18 +66,20 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libmnl-dev cmake
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Elixir
         id: beam
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           otp-version: ${{matrix.otp}}
           elixir-version: ${{matrix.elixir}}
 
       - name: Cache deps
         id: cache-deps
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         env:
           cache-name: cache-elixir-deps
         with:
@@ -87,7 +90,7 @@ jobs:
 
       - name: Cache compiled build
         id: cache-build
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         env:
           cache-name: cache-compiled-build
         with:
@@ -130,18 +133,20 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libmnl-dev cmake
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Elixir
         id: beam
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           version-file: .tool-versions
           version-type: strict
 
       - name: Cache deps
         id: cache-deps
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         env:
           cache-name: cache-elixir-deps
         with:
@@ -152,7 +157,7 @@ jobs:
 
       - name: Cache compiled build
         id: cache-build
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         env:
           cache-name: cache-compiled-build
         with:
@@ -185,7 +190,7 @@ jobs:
         run: mix credo
 
       - name: Restore PLT cache
-        uses: actions/cache/restore@v3
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: plt_cache
         with:
           key: |
@@ -200,7 +205,7 @@ jobs:
         run: mix dialyzer --plt
 
       - name: Save PLT cache
-        uses: actions/cache/save@v3
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.plt_cache.outputs.cache-hit != 'true'
         id: plt_cache_save
         with:
@@ -211,3 +216,39 @@ jobs:
 
       - name: Run dialyzer
         run: mix dialyzer --format github --format dialyxir
+
+  # Merge Dependabot PRs that only change mix.lock once the other jobs pass,
+  # so changes to mix.exs still get a review. The step checks the PR author
+  # through the API, since github.actor can be spoofed.
+  automerge:
+    needs: [license-and-spell-checks, compile-and-test, dialyzer-credo-and-more]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Merge tested Dependabot PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          prs=$(gh api "repos/$GH_REPO/commits/$SHA/pulls" --jq '.[] |
+            select(.state == "open" and .head.sha == env.SHA and .user.login == "dependabot[bot]") |
+            "\(.number) \(.head.ref)"')
+
+          while read -r -u 3 pr branch; do
+            [ -n "$pr" ] || continue
+            case "$branch" in
+              dependabot/github_actions/github-actions-*)
+                allowed='^\.github/workflows/[^/]+\.ya?ml$' ;;
+              *) allowed='^mix\.lock$' ;;
+            esac
+
+            files=$(gh api --paginate "repos/$GH_REPO/pulls/$pr/files" --jq '.[].filename')
+            if [ -n "$files" ] && ! grep -qvE "$allowed" <<< "$files"; then
+              gh pr merge "$pr" --rebase --match-head-commit "$SHA"
+            else
+              echo "PR #$pr changes ${files//$'\n'/ }, so it needs a review"
+            fi
+          done 3<<< "$prs"
