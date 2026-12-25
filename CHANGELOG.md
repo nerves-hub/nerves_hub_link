@@ -1,6 +1,9 @@
 # Changelog
 
-## [Unreleased]
+## [2.16.0] - 2026-12-27
+
+* Potentially breaking
+  * The minimum supported versions are now Elixir 1.17 and OTP 27, the oldest that still get security fixes. CI no longer tests anything older. (#550)
 
 * Added
   * `NervesHubLink.Extensions.Components`, a new extension that tells NervesHub about the components connected to a device, such as microcontrollers, Zigbee and Z-Wave nodes, and USB peripherals, along with their versions, readings and state. Off by default: name it in `extension_modules` to turn it on. Requires a NervesHub that supports components. See the [extensions guide](guides/extensions.md#components). (#520)
