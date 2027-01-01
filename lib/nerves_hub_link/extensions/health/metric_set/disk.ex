@@ -27,25 +27,20 @@ defmodule NervesHubLink.Extensions.Health.MetricSet.Disk do
     end
   end
 
-  defp disk_info() do
-    # TODO: :disksup.get_disk_info/0 can be used here instead when
-    # the lowest OTP version we support is 26. That function
-    # returns the available disk space in KB so we don't have
-    # to calculate it ourselves.
-    data =
-      Enum.find(:disksup.get_disk_data(), fn {key, _, _} ->
-        key == ~c"/root"
-      end)
+  defp disk_info(), do: report(:disksup.get_disk_info())
 
-    case data do
+  @doc false
+  @spec report([{charlist(), non_neg_integer(), non_neg_integer(), non_neg_integer()}]) :: map()
+  def report(disks) do
+    case List.keyfind(disks, ~c"/root", 0) do
       nil ->
         %{}
 
-      {_, total_kb, capacity_percentage} ->
+      {_, total_kb, available_kb, used_percentage} ->
         %{
           disk_total_kb: total_kb,
-          disk_available_kb: round(capacity_percentage / 100 * total_kb),
-          disk_used_percentage: capacity_percentage
+          disk_available_kb: available_kb,
+          disk_used_percentage: used_percentage
         }
     end
   end
