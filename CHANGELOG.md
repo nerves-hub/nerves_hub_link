@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+* Potentially breaking
+  * The minimum supported versions are now Elixir 1.17 and OTP 27. (#550)
+
 * Added
   * `NervesHubLink.Extensions.Components`, a new extension that tells NervesHub about the components connected to a device, such as microcontrollers, Zigbee and Z-Wave nodes, and USB peripherals, along with their versions, readings and state. Off by default: name it in `extension_modules` to turn it on. Requires a NervesHub that supports components. See the [extensions guide](guides/extensions.md#components). (#520)
   * A deployment release can update a device's components as well as its firmware. The Components extension passes the updates to the new `c:NervesHubLink.Client.components_updates_available/1` callback, and your application installs them and reports how each one goes. See [Updating components](guides/extensions.md#updating-components). (#536)
@@ -13,7 +16,7 @@
   * `c:NervesHubLink.Configurator.build/1` can now run more than once, so a custom configurator has to be safe to run again. If your application changes the config from `NervesHubLink.Configurator.build/0` before passing it to `NervesHubLink.Supervisor`, those changes are lost when the credentials are built again. Make them in a configurator, or set the config's `:build` to `nil` to keep it as given. (#541)
 
 * Fixed
-  * The `disk_available_kb` health metric reports available disk space. It was reporting the space in use.
+  * The `disk_available_kb` health metric reports available disk space. It was reporting the space in use, so the number will jump on most devices: check any alert or dashboard built on it. All the disk metrics are now read at each health report. (#559)
   * A device whose crypto chip didn't answer at boot no longer fails every connection until it reboots. NervesHubLink now builds the credentials again when the server refuses them or the key can't sign, and doesn't connect with a certificate or key it can see is missing, empty or unreadable. While it waits, the `NervesHubLink.Disconnected` alarm's reason is `{:unusable_credentials, reason}`. (#541)
 
 ## [2.15.0] - 2026-12-15
