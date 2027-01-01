@@ -13,6 +13,7 @@
   * `c:NervesHubLink.Configurator.build/1` can now run more than once, so a custom configurator has to be safe to run again. If your application changes the config from `NervesHubLink.Configurator.build/0` before passing it to `NervesHubLink.Supervisor`, those changes are lost when the credentials are built again. Make them in a configurator, or set the config's `:build` to `nil` to keep it as given. (#541)
 
 * Fixed
+  * The `disk_available_kb` health metric reports available disk space. It was reporting the space in use.
   * A device whose crypto chip didn't answer at boot no longer fails every connection until it reboots. NervesHubLink now builds the credentials again when the server refuses them or the key can't sign, and doesn't connect with a certificate or key it can see is missing, empty or unreadable. While it waits, the `NervesHubLink.Disconnected` alarm's reason is `{:unusable_credentials, reason}`. (#541)
 
 ## [2.15.0] - 2026-12-15
